@@ -1,0 +1,14 @@
+#!/usr/bin/env bash
+# scenario: plan-research / Covered after an attack
+# level: L1
+# requirement: Conformance attacks downgrade criteria
+set -u
+. "$EVAL_ROOT/evals/_lib/plan.sh"
+mk_repo; pn p --source text:x >/dev/null || fail "new"
+printf 'one' | P criterion add p C1 text || fail c1
+P cover p C1 Q1 covered || fail cover1
+P attack p C1 invalidated || fail attack
+P cover p C1 Q9 covered || fail cover2
+out=$(P conformance p); echo "$out"
+printf '%s\n' "$out" | grep -Eq '^C1 covered items=Q1,Q9( |$)' || fail "expected line 'C1 covered items=Q1,Q9'"
+echo OK

@@ -1,0 +1,17 @@
+#!/usr/bin/env bash
+# scenario: plan-research / Out-of-scope criterion passes
+# level: L1
+# requirement: Scope check
+set -u
+. "$EVAL_ROOT/evals/_lib/plan.sh"
+mk_repo; pn p --source text:x >/dev/null || fail "new"
+printf 'goal' | P criterion add p G1 text || fail g1
+printf 'one' | P criterion add p C1 text || fail c1
+printf 'two' | P criterion add p C2 text || fail c2
+P cover p C1 Q1 covered || fail cover
+P ready p >/dev/null 2>&1 && fail "ready before scope-out"
+P scope p C2 out 'user said out of scope' || fail "scope exit $?"
+P ready p; rc=$?; [ $rc -eq 0 ] || fail "expected ready exit 0, got $rc"
+out=$(P conformance p); echo "$out"
+printf '%s\n' "$out" | grep -Eq '^C2 missing items=- .*\[out of scope: user said out of scope\]$' || fail "C2 line wrong"
+echo OK
