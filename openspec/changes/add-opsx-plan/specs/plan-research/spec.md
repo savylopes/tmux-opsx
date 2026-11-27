@@ -216,7 +216,8 @@ The skill SHALL print `/opsx:propose <name> -- plan in .opsx/plans/<name>.md` on
 After research and the conformance check, the skill SHALL ask the user, with buttons where the CLI has a question tool, about:
 - every `needs-human` or `contested` item;
 - every skipped spike;
-- every `partial` or `missing` criterion, offering `accept`, `research more` or `out of scope`.
+- every `partial` or `missing` `C` criterion, offering `accept`, `research more` or `out of scope`;
+- the goal `G1` while an `invalidated` attack stands on it, offering `accept` or `research more`.
 
 User answers SHALL NOT be challenged.
 

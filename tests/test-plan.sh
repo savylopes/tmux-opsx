@@ -176,6 +176,8 @@ ok "weakened goal alone does not unblock an invalidated goal" '! (cd "$R" && "$P
 ok "accepted invalidated goal passes" '(cd "$R" && "$P" ready rv >/dev/null)'
 (cd "$R" && "$P" new rw --source text:rw >/dev/null && printf 'goal' | "$P" criterion add rw G1 text && printf 'one' | "$P" criterion add rw C1 text && "$P" cover rw C1 Q1 covered && "$P" attack rw G1 invalidated && "$P" cover rw G1 Q2 covered)
 ok "covered goal after its attack passes" '(cd "$R" && "$P" ready rw >/dev/null)'
+(cd "$R" && "$P" attack rw G1 weakened)
+ok "restored goal stays passing after a later weakened attack" '(cd "$R" && "$P" ready rw >/dev/null)'
 
 # ---------------------------------------------------------------- 3.1 / 3.2 spikes
 R2=$(newrepo r2)

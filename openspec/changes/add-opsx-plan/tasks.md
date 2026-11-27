@@ -34,7 +34,7 @@
 - [x] 2.2 Add:
   - `scope <plan> <item> in|out <reason>`, with `out` items listed by `status` under found out of scope;
   - `accept <plan> <crit>` (reason on stdin, saved like `answer` as `answers/<crit>.md`);
-  - `ready` (exit 0 only with `G1` present and every criterion covered or accepted, else exit 1 printing each blocking criterion).
+  - `ready` (exit 0 only with `G1` present and not invalidated, and every `C` criterion covered, accepted or out of scope, else exit 1 printing each blocking criterion).
 
   Verify with "Out-of-scope item set aside", "Missing criterion blocks" and "Accepted criterion passes".
 

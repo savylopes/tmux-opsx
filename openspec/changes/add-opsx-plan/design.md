@@ -40,7 +40,7 @@ The plan does its own framing, one coverage check (mode `plan`) and one confirma
 `plan.sh budget` recomputes `used` every time:
 - the `subagents=` of every question line and the `coverage` line of each linked run's `questions.sh status`;
 - `plan.sh charge` entries;
-- the spikes that ran.
+- one per spike created (each starts a subagent, also when it is aborted before any exec).
 
 The plan's own coverage check is charged once with `plan.sh charge`. The runs it then creates are made with `--coverage-rounds-run 0 --coverage-subagents 0`, so nothing is counted twice. (`questions.sh run new` accepts 0 for both, which is its default when no coverage ran.)
 - **Why:** the skill is an LLM, and a counter it keeps in its head drifts. The numbers `questions.sh` already records are the ground truth.
@@ -95,7 +95,7 @@ The user's requirement is that the plan matches the task, stays in scope and mee
   - `plan.sh conformance` prints the matrix from those records.
 - **The check is independent.** The parent fills the matrix, so it would be grading its own work. One fresh `ops-researcher` per criterion therefore attacks the claim "the plan satisfies C<n> through <items>" in the existing `challenge A (internal)` stance, with the plan file and the task input and without the parent's rationale. These checks run as one linked challenge run (`2*criteria` in the estimate), and each validated attack is recorded with `plan.sh attack <plan> <crit> weakened|invalidated`, which downgrades the criterion.
   - **Alternative:** a new `conformance` stance in ops-researcher. Rejected because the challenge stance already expresses "try to invalidate this claim", and adding a stance would change question-research.
-- **Hard gate.** `plan.sh ready` passes only when every criterion is `covered` or explicitly accepted by the user (`plan.sh accept`, with the reason saved as a citable answer file). The propose command is printed only after that. When the budget runs out before conformance, the conformance check is itself recorded as not covered, and `--continue` runs it.
+- **Hard gate.** `plan.sh ready` passes only when every `C` criterion is `covered`, explicitly put out of scope, or explicitly accepted by the user (`plan.sh accept`, with the reason saved as a citable answer file). The propose command is printed only after that. When the budget runs out before conformance, the conformance check is itself recorded as not covered, and `--continue` runs it.
 - **Attacks are ordered against cover records** (review F1). An attack applies only to the cover records made before it: `attacks.tsv` keeps the `cover.tsv` line count at the time of the attack. `weakened` caps those records at `partial`, and `invalidated` discards them. A `covered` record added after the attack restores the criterion. Without this, `research more` followed by `--continue` could never bring an attacked criterion back, and only `accept` could resolve it.
   - **Alternative:** keep attacks permanent and tell the user that only `accept` resolves an attacked criterion. Rejected because new evidence would then count for nothing.
 - **Out of scope resolves a criterion** (review F2). Checkpoint 2 offers `out of scope` for a partial or missing criterion. `plan.sh scope <plan> <crit> out <reason>` therefore resolves it at the gate like `accept`. `conformance` appends ` [out of scope: <reason>]` to its line, and the last scope record wins, so `in` puts it back. `G1` cannot be scoped out.

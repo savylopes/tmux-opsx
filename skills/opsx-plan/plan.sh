@@ -326,7 +326,8 @@ cmd_budget() {
 # keeps the cover.tsv line count at the time of the attack (a row without it
 # applies to every record). A record made after an attack counts in full, so
 # new research can restore a criterion. <invalidated> is 1 when an
-# invalidated attack is in force (no covered record after it); the scope-out
+# invalidated attack is in force (no covered record after it, whatever a later
+# weakened attack does to that record); the scope-out
 # reason is `out:<reason>` when the last scope record for the criterion is
 # `out`, else `-`.
 conformance_lines() {
@@ -348,17 +349,18 @@ conformance_lines() {
     FILENAME == ARGV[4] { if ($1 != "") { so[$1] = ($2 == "out") ? $3 : "" }; next }
     END {
       for (i = 1; i <= n; i++) {
-        c = ord[i]; state = "missing"; m = split(items[c], it, ",")
+        c = ord[i]; state = "missing"; m = split(items[c], it, ","); after = 0
         for (j = 1; j <= m; j++) {
           k = c SUBSEP it[j]; v = st[k]
           if (inv[c] && ln[k] <= icut[c]) continue
+          if (v == "covered") after = 1
           if (wk[c] && ln[k] <= wcut[c] && v == "covered") v = "partial"
           if (v == "covered") state = "covered"
           else if (v == "partial" && state != "covered") state = "partial"
         }
         # read splits on tabs and drops empty fields: "-" means not out.
         r = (c != "G1" && so[c] != "") ? "out:" so[c] : "-"
-        printf "%s\t%s\t%s\t%s\t%s\t%s\n", c, state, ((inv[c] && state != "covered") ? 1 : 0), r, (items[c] == "" ? "-" : items[c]), txt[c]
+        printf "%s\t%s\t%s\t%s\t%s\t%s\n", c, state, ((inv[c] && !after) ? 1 : 0), r, (items[c] == "" ? "-" : items[c]), txt[c]
       }
     }
   ' "$PD/criteria.tsv" "$PD/cover.tsv" "$PD/attacks.tsv" "$PD/scope.tsv"
@@ -770,7 +772,7 @@ spike_done() {
       *D*) deleted+=("$path"); continue ;;
     esac
     case "/$path/" in */../*|*/./*|*/.git/*) skipped+=("$path (unsafe path)"); continue ;; esac
-    case "${path%%/*}" in result.md|exec.log|execs.tsv|spike.meta|refs.before|*.tmp) skipped+=("$path (reserved name)"); continue ;; esac
+    case "${path%%/*}" in result.md|result.md.tmp|exec.log|execs.tsv|spike.meta|spike.meta.tmp|refs.before) skipped+=("$path (reserved name)"); continue ;; esac
     if [ -L "$wt/$path" ]; then skipped+=("$path (symlink)"); continue; fi
     [ -f "$wt/$path" ] || { skipped+=("$path (not a regular file)"); continue; }
     size=$(wc -c < "$wt/$path")
@@ -818,7 +820,7 @@ spike_done() {
     if [ "${#deleted[@]}" -gt 0 ]; then printf '\nDeleted in the worktree:\n'; for f in "${deleted[@]}"; do printf -- '- %s\n' "$(one_line "$f")"; done; fi
     printf '\n## Repository changes\n\n'
     if [ "${#repo_changes[@]}" -gt 0 ]; then
-      printf 'WARNING: a spike must not create a branch or a commit. Review and undo these by hand:\n'
+      printf 'WARNING: the repository changed since spike new (a spike must not create a branch or a commit; another session may also have done this). Review and undo by hand:\n'
       for f in "${repo_changes[@]}"; do printf -- '- %s\n' "$(one_line "$f")"; done
     else
       printf -- '- none\n'
@@ -830,7 +832,7 @@ spike_done() {
   spike_set state "done"
   remove_worktree "$wt"
   if [ "${#repo_changes[@]}" -gt 0 ]; then
-    printf 'plan: spike %s changed the repository (see result.md, ## Repository changes):\n' "$id" >&2
+    printf 'plan: the repository changed since spike new %s (see result.md, ## Repository changes):\n' "$id" >&2
     for f in "${repo_changes[@]}"; do printf '  %s\n' "$(one_line "$f")" >&2; done
   fi
   printf '%s\n' "${SD#"$ROOT"/}/result.md"

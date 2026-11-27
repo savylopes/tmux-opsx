@@ -20,7 +20,7 @@ Before `/opsx:propose` can write a good change, someone has to answer every ques
      - Every item must stay in scope. Items that do not go to `## Found out of scope`.
      - A fresh `ops-researcher` per criterion tries to show the plan does not satisfy it.
   7. Checkpoint 2: the user answers the residue with buttons: `needs-human`, `contested`, and criteria that are not covered (`accept`, `research more` or `out of scope`).
-  8. Write `.opsx/plans/<name>.md`. The `/opsx:propose` command is printed only when `plan.sh ready` passes, meaning every criterion is covered or accepted by the user. Otherwise the plan prints the blocking criteria and the `--continue` command.
+  8. Write `.opsx/plans/<name>.md`. The `/opsx:propose` command is printed only when `plan.sh ready` passes, meaning every acceptance criterion is covered, accepted or put out of scope by the user, and the goal is not invalidated. Otherwise the plan prints the blocking criteria and the `--continue` command.
 
   The research follows `opsx-questions/reference.md` (the same briefs, validation and `ops-researcher`). The plan does not start the confirmation steps of `/opsx-settle` and `/opsx-challenge` a second time.
 - **Fixed budget with `--continue`.** `--budget` (default 40) caps the subagents of the whole plan, including coverage, researchers and spikes. `--rounds` (default 2) caps the derived rounds and `--max-spikes` (default 3) caps the spikes.

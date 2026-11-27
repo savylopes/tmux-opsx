@@ -167,7 +167,7 @@ Ask the user, with buttons where the CLI has a question tool, about the residue:
 
 - every `needs-human` or `contested` item (show both sides of a contested one);
 - every skipped spike;
-- every `partial` or `missing` criterion, with `accept`, `research more` or `out of scope`;
+- every `partial` or `missing` `C` criterion, with `accept`, `research more` or `out of scope`;
 - the goal `G1` when an `invalidated` attack stands on it, with `accept` or `research more` only (the goal cannot be out of scope).
 
 Save each answer as a citable file: write it to a scratch file, then `"$PL" answer '<plan>' '<item>' < <file>`; for `accept`, `"$PL" accept '<plan>' <crit> < <file>` with the user's reason. `research more` records the item with `plan.sh uncovered` for `--continue`; the criterion comes back once a later `cover` records it as covered. `out of scope` marks it with `"$PL" scope '<plan>' <crit> out '<the user's reason>'`, which resolves the criterion at the ready gate like `accept`. User answers are not challenged.
