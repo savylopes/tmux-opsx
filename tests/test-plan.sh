@@ -257,7 +257,10 @@ old_a=$(git -C "$R5" rev-parse keep-a)
 (cd "$R5" && "$P" spike exec p S1 -- git -c user.email=t@t -c user.name=t commit -q --allow-empty -m moved >/dev/null)
 new_a=$(git -C "$wt5" rev-parse HEAD)
 (cd "$R5" && "$P" spike exec p S1 -- git branch -f keep-a HEAD >/dev/null)
-(cd "$R5" && "$P" spike exec p S1 -- git branch -D drop-b >/dev/null)
+# Deleting a ref needs packed-refs.lock in the common git dir, which is
+# read-only to an exec where Landlock works; the deletion is made from the
+# main checkout during the spike (as another session would) and reported.
+git -C "$R5" branch -q -D drop-b
 (cd "$R5" && "$P" spike "done" p S1 --verdict confirmed >/dev/null 2>&1); rc=$?
 D5=$R5/.opsx/plans/p/spikes/S1
 ok "spike done copies git-ignored files the spike wrote and lists them" '[ $rc -eq 0 ] && [ "$(cat "$D5/probe.log")" = log ] && [ "$(cat "$D5/out/res.txt")" = res ] && [ -f "$D5/probe.sh" ] && grep -qx -- "- probe.log" "$D5/result.md" && grep -qx -- "- out/res.txt" "$D5/result.md" && [ ! -e "$wt5" ]'
@@ -276,6 +279,96 @@ if unshare --user --net true 2>/dev/null; then
   (cd "$R2" && "$P" spike abort u S1)
 fi
 (cd "$R2" && "$P" spike abort n S1)
+# ---------------------------------------------------------------- security round
+# Each layer is asserted where this host provides it, else the honest
+# "not enforced" line is.
+SBX=$(python3 -I "$REPO/skills/opsx-plan/spike-sandbox.py" probe 2>/dev/null || true)
+HAS_LL=no; HAS_SC=no; HAS_PID=no; HAS_NET=no
+case $SBX in *landlock=[1-9]*) HAS_LL=yes ;; esac
+case $SBX in *seccomp=yes*) HAS_SC=yes ;; esac
+unshare --user --pid --fork --kill-child true 2>/dev/null && HAS_PID=yes
+unshare --user --net true 2>/dev/null && HAS_NET=yes
+echo "# isolation on this host: landlock=$HAS_LL seccomp=$HAS_SC pid=$HAS_PID net=$HAS_NET"
+R7=$(newrepo r7)
+(cd "$R7" && "$P" new s --source text:s >/dev/null)
+wt7=$(cd "$R7" && "$P" spike new s S1 --timeout 3)
+M7=$R7/.opsx/plans/s/spikes/S1
+L7=$M7/exec.log
+# F1: plan.sh refuses to run inside an exec, so a spike cannot create a
+# --network spike, close itself or change the plan.
+(cd "$R7" && "$P" spike exec s S1 -- "$P" spike new s S2 --network >/dev/null 2>&1); rc1=$?
+(cd "$R7" && "$P" spike exec s S1 -- env -u OPSX_SPIKE_EXEC "$P" spike new s S2 --network >/dev/null 2>&1); rc2=$?
+(cd "$R7" && "$P" spike exec s S1 -- "$P" spike "done" s S1 --verdict confirmed >/dev/null 2>&1); rc3=$?
+ok "Nested plan.sh in an exec refused: no second spike, spike still open" '[ $rc1 -eq 2 ] && [ $rc3 -eq 2 ] && [ ! -e "$M7/../S2" ] && [ ! -e "$SROOT/r7-s-S2" ] && grep -q "^state=open" "$M7/spike.meta" && grep -q "does not run inside a spike exec" "$L7"'
+if [ "$HAS_LL" = yes ] || [ "$HAS_NET" = yes ] || [ "$HAS_PID" = yes ]; then
+  ok "Nested plan.sh refused even without the OPSX_SPIKE_EXEC marker" '[ $rc2 -ne 0 ] && [ ! -e "$M7/../S2" ]'
+fi
+# F2: an exec cannot rewrite spike.meta; a changed meta is refused on read.
+printf 'sed -i "s/^network=no/network=yes/; s/^timeout=3/timeout=600/" %s/spike.meta\necho hook > %s/.git/hooks/post-checkout\necho x > %s/README.md\n' "$M7" "$R7" "$R7" > "$wt7/probe.sh"
+(cd "$R7" && "$P" spike exec s S1 -- bash probe.sh >/dev/null 2>&1)
+if [ "$HAS_LL" = yes ]; then
+  ok "Exec cannot write spike.meta, the git hooks or the main checkout (Landlock)" 'grep -qx "network=no" "$M7/spike.meta" && grep -qx "timeout=3" "$M7/spike.meta" && [ ! -e "$R7/.git/hooks/post-checkout" ] && [ "$(cat "$R7/README.md")" = hello ] && grep -qx "filesystem: read-only outside the worktree" "$L7"'
+else
+  ok "Filesystem layer missing: logged as not enforced" 'grep -qx "filesystem: not enforced" "$L7" && grep -q "isolation: partial" "$L7"'
+  git -C "$R7" checkout -q README.md; rm -f "$R7/.git/hooks/post-checkout"
+fi
+cp "$M7/spike.meta" "$SP/meta7"
+sed -i 's/^timeout=.*/timeout=601/' "$M7/spike.meta"
+(cd "$R7" && "$P" spike exec s S1 -- true >/dev/null 2>"$SP/m7.err"); rc1=$?
+sed -i 's/^timeout=.*/timeout=3/; s/^network=.*/network=maybe/' "$M7/spike.meta"
+(cd "$R7" && "$P" spike exec s S1 -- true >/dev/null 2>&1); rc2=$?
+cp "$SP/meta7" "$M7/spike.meta"
+ok "An out-of-range timeout or network value in spike.meta is refused, not run" '[ $rc1 -eq 2 ] && grep -q "invalid timeout" "$SP/m7.err" && [ $rc2 -eq 2 ]'
+# F3: scrubbed environment, no host Unix socket, no process left behind.
+out=$(cd "$R7" && SSH_AUTH_SOCK=/x/agent TMUX=/x/tmux,1,0 GH_TOKEN=secret "$P" spike exec s S1 -- env)
+ok "Exec environment scrubbed: no SSH_AUTH_SOCK, TMUX or tokens; HOME is a scratch dir" '! printf "%s" "$out" | grep -qE "^(SSH_AUTH_SOCK|TMUX|GH_TOKEN)=" && printf "%s" "$out" | grep -qx "OPSX_SPIKE_EXEC=1" && h=$(printf "%s" "$out" | sed -n "s/^HOME=//p") && [ -n "$h" ] && [ "$h" != "$HOME" ] && [ ! -e "$h" ] && grep -qx "environment: scrubbed" "$L7"'
+if command -v tmux >/dev/null 2>&1; then
+  TT=$(mktemp -d /tmp/opsxt.XXXXXX); chmod 700 "$TT"
+  env -u TMUX TMUX_TMPDIR="$TT" tmux -L opsxsec -f /dev/null new-session -d 2>/dev/null
+  TS=$(find "$TT" -type s -name opsxsec | head -n1)
+  if [ -n "$TS" ]; then
+    (cd "$R7" && "$P" spike exec s S1 -- tmux -S "$TS" new-window -d "echo escaped > $wt7/tmux.out" >/dev/null 2>&1)
+    sleep 1
+    nw=$(env -u TMUX tmux -S "$TS" list-windows 2>/dev/null | wc -l)
+    if [ "$HAS_SC" = yes ]; then
+      ok "Unix socket blocked: a spike cannot drive a tmux server (private tmux -L server)" '[ ! -e "$wt7/tmux.out" ] && [ "$nw" -eq 1 ] && grep -qx "unix sockets: blocked" "$L7"'
+    else
+      ok "Unix socket layer missing: logged as not enforced" 'grep -qx "unix sockets: not enforced" "$L7"'
+    fi
+  fi
+  env -u TMUX TMUX_TMPDIR="$TT" tmux -L opsxsec kill-server 2>/dev/null; rm -rf "$TT"
+fi
+(cd "$R7" && "$P" spike exec s S1 -- setsid -f bash -c 'sleep 2; echo survived > survivor.txt' >/dev/null 2>&1)
+(cd "$R7" && "$P" spike exec s S1 -- bash -c '(sleep 4; echo survived > survivor2.txt) & sleep 10' >/dev/null 2>&1); rc=$?
+sleep 3
+if [ "$HAS_PID" = yes ]; then
+  ok "No process outlives the exec or its timeout (pid namespace, kill-child)" '[ $rc -eq 124 ] && [ ! -e "$wt7/survivor.txt" ] && [ ! -e "$wt7/survivor2.txt" ] && grep -qx "processes: killed when the command ends" "$L7"'
+else
+  ok "Process layer missing: logged as not enforced" 'grep -qx "processes: not enforced" "$L7"'
+fi
+ok "execs.tsv and the exec log record the enforced isolation" 'awk -F"\t" "NF != 5 { exit 1 }" "$M7/execs.tsv" && grep -qE "^isolation: (full|partial \(.* not enforced\))$" "$L7"'
+mkdir -p "$SP/sbx"
+python3 -I "$REPO/skills/opsx-plan/spike-sandbox.py" run --landlock --write "$SP/sbx/missing" -- touch "$SP/sbx/ran" 2>"$SP/sbx.err"; rc=$?
+ok "spike-sandbox.py fails closed: a layer it cannot apply stops the command (exit 125)" '[ $rc -eq 125 ] && [ ! -e "$SP/sbx/ran" ] && grep -q "the command was not run" "$SP/sbx.err"'
+# The worktree's .git file is the exec's to write; a changed one stops git.
+cp "$wt7/.git" "$SP/gitfile7"
+printf 'gitdir: %s/evil\n' "$wt7" > "$wt7/.git"
+(cd "$R7" && "$P" spike "done" s S1 --verdict refuted >/dev/null 2>"$SP/g7.err"); rc=$?
+ok "A changed .git file in the worktree: done refuses, names abort" '[ $rc -eq 2 ] && grep -q "was changed" "$SP/g7.err" && grep -q "^state=open" "$M7/spike.meta"'
+cp "$SP/gitfile7" "$wt7/.git"
+(cd "$R7" && "$P" spike "done" s S1 --verdict refuted >/dev/null 2>&1); rc=$?
+ok "result.md lists what each exec ran under" '[ $rc -eq 0 ] && grep -q "^network approved: no" "$M7/result.md" && grep -q "^enforced: " "$M7/result.md" && grep -qE "^- exec 1: .*\((network: (off|not enforced)); isolation: " "$M7/result.md"'
+# F7: a total cap on the files spike done copies.
+wt8=$(cd "$R7" && "$P" new c --source text:c >/dev/null && "$P" spike new c S1)
+mkdir -p "$wt8/many"; for i in $(seq 1 25); do : > "$wt8/many/f$i"; done
+(cd "$R7" && OPSX_SPIKE_COPY_COUNT_MAX=20 "$P" spike "done" c S1 --verdict inconclusive >/dev/null 2>&1); rc=$?
+M8=$R7/.opsx/plans/c/spikes/S1
+ok "spike done stops at the total file cap and says how many were left out" '[ $rc -eq 0 ] && [ "$(find "$M8/many" -type f | wc -l)" -eq 20 ] && grep -q "^- 5 more files (over the total cap of 20 files" "$M8/result.md"'
+# Review leftover: abort closes a spike whose worktree lost its .git file.
+wt9=$(cd "$R7" && "$P" new a --source text:a >/dev/null && "$P" spike new a S1)
+rm -f "$wt9/.git"
+(cd "$R7" && "$P" spike abort a S1); rc=$?
+ok "abort closes a spike whose worktree lost its .git file" '[ $rc -eq 0 ] && [ ! -e "$wt9" ] && grep -q "^state=aborted" "$R7/.opsx/plans/a/spikes/S1/spike.meta" && ! git -C "$R7" worktree list | grep -qF "$wt9"'
 # exec from inside the spike worktree finds the plan in the main checkout
 (cd "$R2" && "$P" new w --source text:w >/dev/null)
 wt3=$(cd "$R2" && "$P" spike new w S1)
@@ -297,7 +390,7 @@ ok "spike worktree path uses the main checkout name" '[ "$wt4" = "$SROOT/r3-lw-S
 
 # ---------------------------------------------------------------- 3.3 guard
 hook(){ printf '%s' "$1" | "$G" 2>"$SP/gerr"; }
-j_write(){ jq -cn --arg t "$1" --arg p "$2" '{tool_name:$t, tool_input:{file_path:$p, content:"x"}}'; }
+j_write(){ jq -cn --arg t "$1" --arg p "$2" --arg c "${3:-$R2}" '{tool_name:$t, cwd:$c, tool_input:{file_path:$p, content:"x"}}'; }
 j_bash(){ jq -cn --arg c "$1" '{tool_name:"Bash", tool_input:{command:$c}}'; }
 hook "$(j_write Write "$R2/README.md")"; rc=$?
 ok "Write outside the worktree denied with a reason" '[ $rc -eq 2 ] && [ -s "$SP/gerr" ]'
@@ -318,6 +411,15 @@ hook "$(j_write Write "$SROOT/fake/x")"; rc=$?
 ok "Write in a spikes-root directory without .git denied" '[ $rc -eq 2 ]'
 hook "$(j_write Write "$SROOT/x")"; rc=$?
 ok "Write directly in the spikes root denied" '[ $rc -eq 2 ]'
+# Security F6: only a worktree of the session's own repository is writable.
+R6=$(newrepo r6)
+(cd "$R6" && "$P" new o --source text:o >/dev/null)
+wto=$(cd "$R6" && "$P" spike new o S1)
+hook "$(j_write Write "$wto/x" "$R2")"; rc1=$?
+hook "$(j_write Write "$wto/x" "$R6")"; rc2=$?
+hook "$(j_write Write "$wt3/x" "$R6")"; rc3=$?
+ok "Write into another repository's spike worktree denied" '[ $rc1 -eq 2 ] && grep -q "another repository" "$SP/gerr" && [ $rc2 -eq 0 ] && [ $rc3 -eq 2 ]'
+(cd "$R6" && "$P" spike abort o S1)
 hook "$(j_write Write "relative/path")"; rc=$?
 ok "Write with a relative path denied" '[ $rc -eq 2 ]'
 hook '{"tool_name":"Read","tool_input":{"file_path":"/etc/hostname"}}'; rc=$?
@@ -414,14 +516,14 @@ run_install(){
      --skip-commands --skip-mcp --skip-memory --no-backup "$@" </dev/null 2>&1)
 }
 out=$(run_install); rc=$?
-ok "Install: plan.sh executable in every skill folder" '[ $rc -eq 0 ] && [ -x "$IH/.claude/skills/opsx-plan/plan.sh" ] && [ -x "$IH/.claude/skills/opsx-plan/spike-guard.sh" ] && [ -f "$IH/.claude/skills/opsx-plan/SKILL.md" ] && [ "$(n_p_dirs)" -eq 6 ]'
+ok "Install: plan.sh executable in every skill folder" '[ $rc -eq 0 ] && [ -x "$IH/.claude/skills/opsx-plan/plan.sh" ] && [ -x "$IH/.claude/skills/opsx-plan/spike-guard.sh" ] && [ -x "$IH/.claude/skills/opsx-plan/spike-sandbox.py" ] && [ -f "$IH/.claude/skills/opsx-plan/SKILL.md" ] && [ "$(n_p_dirs)" -eq 6 ]'
 ok "Install: verify reports plan files without warnings" 'printf "%s" "$out" | grep -q "plan.sh and spike-guard.sh parse" && ! printf "%s" "$out" | grep -E "missing|not executable|failed to parse" | grep -qE "opsx-plan|spike"'
 CA=$IH/.claude/agents/opsx-spike.md
 ok "Installed for Claude and Cursor: guard path and model from models.conf" 'fm "$CA" | grep -qxF "          command: '"'"'$IH/.claude/skills/opsx-plan/spike-guard.sh'"'"'" && fm "$CA" | grep -qx "model: sonnet" && [ -f "$IH/.cursor/agents/opsx-spike.md" ]'
 ok "Cursor spike: no hook, not readonly" '! fm "$IH/.cursor/agents/opsx-spike.md" | grep -qE "hooks:|spike-guard|readonly"'
 ok "No spike agent for Codex or Gemini" '[ ! -e "$IH/.codex/agents/ops-spike.toml" ] && [ ! -e "$IH/.gemini/agents/opsx-spike.md" ]'
 OS=$IH/.config/opencode/agents/ops-spike.md
-ok "OpenCode permissions: bash denied except plan.sh spike exec*, edit allowed, task denied" 'grep -qx "  edit: allow" "$OS" && grep -qx "  bash:" "$OS" && grep -qx "    \"\\*\": deny" "$OS" && grep -qxF "    \"$IH/.config/opencode/skills/opsx-plan/plan.sh spike exec*\": allow" "$OS" && grep -qx "  task: deny" "$OS" && ! grep -qx "  bash: allow" "$OS" && [ "$(grep -n "\"\\*\": deny" "$OS" | cut -d: -f1)" -lt "$(grep -n "spike exec\\*\": allow" "$OS" | head -n1 | cut -d: -f1)" ]'
+ok "OpenCode permissions: bash denied except plan.sh spike exec*, edit asks (not allowed in the project), task denied" 'grep -qx "  edit: ask" "$OS" && ! grep -qx "  edit: allow" "$OS" && grep -qx "  bash:" "$OS" && grep -qx "    \"\\*\": deny" "$OS" && grep -qxF "    \"$IH/.config/opencode/skills/opsx-plan/plan.sh spike exec*\": allow" "$OS" && grep -qx "  task: deny" "$OS" && ! grep -qx "  bash: allow" "$OS" && [ "$(grep -n "\"\\*\": deny" "$OS" | cut -d: -f1)" -lt "$(grep -n "spike exec\\*\": allow" "$OS" | head -n1 | cut -d: -f1)" ]'
 ok "OpenCode spike: no web tools" 'grep -qx "  webfetch: deny" "$OS" && grep -qx "  websearch: deny" "$OS"'
 ok "Install: the installed guard allows its own plan.sh only" 'hook2(){ printf "%s" "$1" | XDG_STATE_HOME=$SP/state "$IH/.claude/skills/opsx-plan/spike-guard.sh" 2>/dev/null; }; hook2 "$(j_bash "$IH/.claude/skills/opsx-plan/plan.sh spike exec p S1 -- true")" && ! hook2 "$(j_bash "$P spike exec p S1 -- true")"'
 ok "Install: other guarded agents still templated (pr-monitor, researcher)" 'grep -qF "$IH/.claude/skills/opsx-pr/monitor-guard.sh" "$IH/.claude/agents/opsx-pr-monitor.md" && grep -qF "$IH/.claude/skills/opsx-questions/webfetch-guard.sh" "$IH/.claude/agents/opsx-researcher.md"'

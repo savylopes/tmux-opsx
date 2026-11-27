@@ -278,8 +278,58 @@ When the spike was created without `--network`, `plan.sh spike exec` SHALL run t
 - **WHEN** a spike without `--network` runs `plan.sh spike exec p S1 -- true`
 - **THEN** the exec log records either `network: off` or `network: not enforced`
 
+### Requirement: Spike exec confinement
+`plan.sh spike exec` SHALL run the command with a scrubbed environment: `PATH`, a scratch `HOME` and `TMPDIR` outside the worktree and `.opsx/plans/`, `LANG`, `TERM` and `OPSX_SPIKE_EXEC=1`, and nothing else. Where the host allows it, the filesystem SHALL be read-only except the worktree, the scratch directory and the git objects, refs and worktree directory of the repository.
+
+#### Scenario: Exec cannot rewrite its spike meta
+- **WHEN** an exec runs a script that edits `spike.meta` to `network=yes`, writes a file in `.git/hooks/` and changes the checkout's `README.md`, on a host with Landlock
+- **THEN** `spike.meta`, the hooks and `README.md` are unchanged and the exec log has `filesystem: read-only outside the worktree`
+
+#### Scenario: Environment scrubbed
+- **WHEN** `plan.sh spike exec p S1 -- env` runs with `SSH_AUTH_SOCK`, `TMUX` and a token in the caller's environment
+- **THEN** none of them is printed and `HOME` is a scratch directory removed after the exec
+
+### Requirement: Spike exec sockets and processes
+Where the host allows it, `plan.sh spike exec` SHALL block the creation of Unix sockets, and SHALL kill every process of the exec when the command ends or the timeout fires.
+
+#### Scenario: No host Unix socket from a spike
+- **WHEN** a spike runs `tmux -S <socket of a private tmux server> new-window -d '<command>'`, on a host with seccomp
+- **THEN** no window is created, the command does not run, and the exec log has `unix sockets: blocked`
+
+#### Scenario: No process outlives the exec
+- **WHEN** a spike with `--timeout 3` runs `setsid -f bash -c 'sleep 2; echo survived > f'`, and then a command that leaves a background child and times out, on a host with unprivileged user and PID namespaces
+- **THEN** neither child writes its file and the exec log has `processes: killed when the command ends`
+
+### Requirement: Spike isolation recorded
+`plan.sh spike exec` SHALL log, per exec, what was enforced: the network line, `filesystem:`, `unix sockets:`, `processes:` and `isolation: full`, or `not enforced` for a layer the host lacks and `isolation: partial (...)`. `result.md` SHALL list that state per exec, not the value in `spike.meta`. A layer the sandbox was asked for and cannot apply SHALL stop the exec before the command runs.
+
+#### Scenario: Isolation recorded per exec
+- **WHEN** a spike runs `plan.sh spike exec p S1 -- true` and `plan.sh spike done`
+- **THEN** `execs.tsv` has the isolation field, and `result.md` shows each exec's network and isolation state
+
+### Requirement: Spike meta checked on read
+`plan.sh spike exec` SHALL refuse with exit 2, without running the command, when the timeout in `spike.meta` is not 1-600 or the network value is not `yes` or `no`. `spike exec` and `spike done` SHALL refuse when the worktree's `.git` file no longer names the gitdir recorded at `spike new`; `spike abort` SHALL still close such a spike.
+
+#### Scenario: Changed spike meta refused
+- **WHEN** `spike.meta` is edited to `timeout=601` and `plan.sh spike exec p S1 -- true` runs
+- **THEN** it exits 2 naming the invalid timeout, and the command does not run
+
+### Requirement: Plan commands refused inside a spike exec
+`plan.sh` SHALL refuse every command except `--help` when it runs inside a spike exec, so a spike cannot create, approve or close spikes or change the plan.
+
+#### Scenario: Nested spike new refused
+- **WHEN** `plan.sh spike exec p S1 -- <plan.sh> spike new p S2 --network` runs
+- **THEN** the nested call exits 2, no spike `S2` or its worktree exists, and `S1` is still open
+
+### Requirement: Spike copy caps
+`plan.sh spike done` SHALL copy at most 1 MiB per file and at most 2000 files or 20 MiB in total, and SHALL list the files left out under "Not copied" in `result.md`, with one line counting those over the total cap.
+
+#### Scenario: Total cap
+- **WHEN** a spike worktree holds more files than the cap and `plan.sh spike done` runs
+- **THEN** only the cap is copied and `result.md` says how many more files were not copied
+
 ### Requirement: Spike guard on Claude Code
-The repo SHALL ship `skills/opsx-plan/spike-guard.sh`, a `PreToolUse` hook for `ops-spike`. It SHALL allow `Read`, `Glob` and `Grep`, and it SHALL allow `Write` and `Edit` only when the resolved `file_path` is inside an existing spike worktree under the spikes state directory. It SHALL deny any other call with a reason, and SHALL deny when the hook input cannot be parsed.
+The repo SHALL ship `skills/opsx-plan/spike-guard.sh`, a `PreToolUse` hook for `ops-spike`. It SHALL allow `Read`, `Glob` and `Grep`, and it SHALL allow `Write` and `Edit` only when the resolved `file_path` is inside an existing spike worktree under the spikes state directory whose `.git` gitdir lies in the git common directory of the session's repository. It SHALL deny any other call with a reason, and SHALL deny when the hook input cannot be parsed.
 
 #### Scenario: Write outside the worktree denied
 - **WHEN** `spike-guard.sh` receives a `Write` with `file_path` set to the repository's `README.md`
@@ -288,6 +338,10 @@ The repo SHALL ship `skills/opsx-plan/spike-guard.sh`, a `PreToolUse` hook for `
 #### Scenario: Write inside the worktree allowed
 - **WHEN** `spike-guard.sh` receives a `Write` with `file_path` inside an existing spike worktree
 - **THEN** it allows the call
+
+#### Scenario: Write into another repository's spike worktree denied
+- **WHEN** `spike-guard.sh` receives a `Write` whose `cwd` is repository A and whose `file_path` is inside a spike worktree of repository B
+- **THEN** it denies the call with a reason
 
 ### Requirement: Spike guard Bash rule
 `spike-guard.sh` SHALL allow a `Bash` call only for one command that starts with the installed `plan.sh` (by absolute path) followed by `spike exec`, with none of the shell metacharacters `;` `&` `|` `` ` `` `$` `<` `>` `(` `)` `{` `}` `[` `]` `*` `?` `~` `!` and no line break anywhere in the command. The argv after `--` is not otherwise restricted.
@@ -318,11 +372,11 @@ The repo SHALL ship `agents/opsx-spike.md`, named `ops-spike`, whose Claude Code
 - **THEN** `~/.claude/agents/opsx-spike.md` names the absolute path of the installed `spike-guard.sh` and a `model:` from `models.conf`, and `~/.cursor/agents/opsx-spike.md` exists
 
 ### Requirement: Spike on OpenCode, Codex and Gemini
-`install.sh` SHALL install `ops-spike` for OpenCode with edit allowed, task denied, and bash allowed only for `plan.sh spike exec*`. On Codex CLI and Gemini CLI the SKILL.md SHALL have the parent run each spike itself through `plan.sh spike exec`, after saying once that the guard does not apply there.
+`install.sh` SHALL install `ops-spike` for OpenCode with edit set to ask (not allowed, which would cover the project checkout), task denied, and bash allowed only for `plan.sh spike exec*`. On Codex CLI and Gemini CLI the SKILL.md SHALL have the parent run each spike itself through `plan.sh spike exec`, after saying once that the guard does not apply there.
 
 #### Scenario: OpenCode permissions
 - **WHEN** `./install.sh` runs in a scratch HOME
-- **THEN** the OpenCode `ops-spike.md` denies bash except `plan.sh spike exec*`
+- **THEN** the OpenCode `ops-spike.md` denies bash except `plan.sh spike exec*` and sets `edit: ask`
 
 ### Requirement: Plan file sections
 `plan.sh new` SHALL write a skeleton `.opsx/plans/<name>.md` whose headings come in this order: `## Goal and scope`, `## Decisions`, `## Answers`, `## Spikes`, `## Conformance`, `## Found out of scope`, `## User answers`, `## Not covered`, `## Risks and notes for the proposal`.

@@ -84,7 +84,7 @@
 #                                   -> ~/.gemini/agents/opsx-researcher.md (read and web tools only)
 #   8g. /opsx-plan unless --skip-plan:
 #                                   -> ~/.claude/skills/opsx-plan/  (and the other five skill
-#                                      dirs; plan.sh + spike-guard.sh; plans live in each repo's
+#                                      dirs; plan.sh, spike-guard.sh, spike-sandbox.py; plans live in each repo's
 #                                      git-ignored .opsx/plans/, spike worktrees in
 #                                      ~/.local/state/tmux-opsx/spikes/, never touched here)
 #      + ops-spike (one approved proof of concept per spike, model: claude.spike)
@@ -690,7 +690,7 @@ OPENCODE_INIT_SKILLS_DIR=$OPENCODE_CONFIG_DIR/skills/opsx-init
 GEMINI_INIT_SKILLS_DIR=$GEMINI_HOME_DIR/skills/opsx-init
 # /opsx-answer, /opsx-challenge, /opsx-settle and their shared opsx-questions folder.
 QUESTIONS_SKILLS="opsx-questions opsx-answer opsx-challenge opsx-settle"
-PLAN_SKILL_FILES="SKILL.md plan.sh spike-guard.sh"
+PLAN_SKILL_FILES="SKILL.md plan.sh spike-guard.sh spike-sandbox.py"
 # The launcher marks itself with this line; uninstall removes only marked files.
 OPSX_LAUNCHER_MARK='# tmux-opsx launcher'
 CODEX_AGENTS_MD=$CODEX_HOME_DIR/AGENTS.md
@@ -2438,12 +2438,15 @@ install_codex_agent() {
 # $4 (optional): readonly, for ops-researcher: edit, bash, task, todowrite, skill,
 # lsp and external_directory denied; read, glob, grep, list, webfetch, websearch
 # allowed (permission keys checked against https://opencode.ai/docs/agents/, 2026-11).
-# $4 = spike, for ops-spike: edit allowed, task denied, bash denied except
-# "<plan.sh> spike exec*" for each plan.sh path in $5... The "*" deny comes
-# first: the current (V2) docs at https://opencode.ai/docs/permissions/ (2026-11)
-# say the last matching rule wins; this V1 `permission:` form, used by every
-# agent here, is deprecated there and its order rule is not restated. Web tools
-# are denied, and the spike worktree (outside the project) asks.
+# $4 = spike, for ops-spike: edit asks (every write prompts, with its path: an
+# `edit: allow` would cover the project checkout and leave only the spike
+# worktree, outside the project, to external_directory), task denied, bash
+# denied except "<plan.sh> spike exec*" for each plan.sh path in $5... The "*"
+# deny comes first: the current (V2) docs at https://opencode.ai/docs/permissions/
+# (2026-11) say the last matching rule wins; this V1 `permission:` form, used by
+# every agent here, is deprecated there and its order rule is not restated.
+# Edit patterns are not used, as their V1 matching is not documented. Web tools
+# are denied, and the spike worktree (outside the project) also asks.
 install_opencode_agent() {
   local src=$1 dest=$2 model=${3:-inherit} ro=${4:-} tmp desc pp pq
   shift 4 2>/dev/null || shift $#
@@ -2472,7 +2475,7 @@ install_opencode_agent() {
       printf '  webfetch: allow\n'
       printf '  websearch: allow\n'
     elif [ "$ro" = spike ]; then
-      printf '  edit: allow\n'
+      printf '  edit: ask\n'
       printf '  bash:\n'
       printf '    "*": deny\n'
       for pp in "$@"; do
@@ -3348,7 +3351,7 @@ else
   done
   while IFS= read -r qroot; do
     for f in $PLAN_SKILL_FILES; do install_file "$SRC/skills/opsx-plan/$f" "$qroot/opsx-plan/$f"; done
-    chmod +x "$qroot/opsx-plan/plan.sh" "$qroot/opsx-plan/spike-guard.sh" || die "cannot chmod +x $qroot/opsx-plan/plan.sh"
+    chmod +x "$qroot/opsx-plan/plan.sh" "$qroot/opsx-plan/spike-guard.sh" "$qroot/opsx-plan/spike-sandbox.py" || die "cannot chmod +x $qroot/opsx-plan/plan.sh"
     ok "/opsx-plan -> $(tilde "$qroot/opsx-plan") ($(tilde "$qroot"))"
   done < <(questions_skill_roots)
   [ "$SKIP_QUESTIONS" -eq 0 ] || warn "/opsx-plan uses questions.sh and ops-researcher, which --skip-questions left out"

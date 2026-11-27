@@ -7,7 +7,11 @@
 #                     symlinks resolved) lies inside an existing spike worktree:
 #                     a directory directly under
 #                     ${XDG_STATE_HOME:-~/.local/state}/tmux-opsx/spikes/ that
-#                     holds a .git file (git worktree add writes one). The .git
+#                     holds a .git file (git worktree add writes one) whose
+#                     gitdir lies in the git common directory of the session's
+#                     repository (the payload's cwd, else $CLAUDE_PROJECT_DIR,
+#                     else the hook's cwd), so a spike cannot write into
+#                     another project's or plan's spike worktree. The .git
 #                     file itself is never writable.
 #   Bash              allowed only for one command of the shape
 #                       <plan.sh> spike exec <plan> <id> -- <argv...>
@@ -24,10 +28,9 @@
 # and a reason on stderr, which Claude Code shows the subagent and blocks the
 # tool call.
 #
-# Known gap (README): whatever exec runs (a script such as bash probe.sh, or any
-# other argv, e.g. git push) can still write or act outside the worktree; the
-# user's approval of the spike plan, the timeout and the network rule are the
-# controls there.
+# What exec runs (a script such as bash probe.sh, or any other argv) is not
+# checked here: plan.sh spike exec confines it (Landlock, seccomp, namespaces
+# where the host allows them; README, "Gaps").
 set -u
 
 deny() { printf 'spike-guard: %s; ops-spike may only write inside its spike worktree and run plan.sh spike exec\n' "$1" >&2; exit 2; }
@@ -70,6 +73,22 @@ case $tool in
     if [ ! -d "$wt" ] || [ -L "$wt" ] || [ ! -f "$wt/.git" ]; then deny "not inside an existing spike worktree: ${fp:0:200}"; fi
     case "/$inner/" in
       /.git/*) deny "the worktree's .git file is not writable" ;;
+    esac
+    # Only a worktree of the session's own repository.
+    sess=$(printf '%s' "$payload" | jq -r 'if (.cwd | type) == "string" then .cwd else empty end' 2>/dev/null) || sess=""
+    [ -n "$sess" ] || sess=${CLAUDE_PROJECT_DIR:-$PWD}
+    common=$(git -C "$sess" rev-parse --path-format=absolute --git-common-dir 2>/dev/null) \
+      || deny "the session directory is not in a git repository: ${sess:0:200}"
+    common=$(canon "$common") || deny "cannot resolve the session's git directory"
+    gitline=$(head -n 1 -- "$wt/.git" 2>/dev/null) || deny "cannot read $wt/.git"
+    case $gitline in
+      'gitdir: '/*) ;;
+      *) deny "not a git worktree: $wt" ;;
+    esac
+    gd=$(canon "${gitline#gitdir: }") || deny "cannot resolve the gitdir of $wt"
+    case $gd in
+      "$common"/worktrees/?*) ;;
+      *) deny "$wt is a spike worktree of another repository" ;;
     esac
     exit 0
     ;;

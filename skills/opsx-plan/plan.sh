@@ -109,9 +109,16 @@ RUN_RE='^[0-9]{8}-[0-9]{6}-[a-z0-9]{4}$'
 TEXT_MAX=1048576
 EXEC_OUT_MAX=65536
 COPY_MAX=1048576
+COPY_TOTAL_MAX=20971520
+COPY_COUNT_MAX=2000
+# OPSX_SPIKE_COPY_COUNT_MAX may only lower the file cap (tests use it).
+if [[ ${OPSX_SPIKE_COPY_COUNT_MAX:-} =~ ^[0-9]{1,4}$ ]] && [ "$OPSX_SPIKE_COPY_COUNT_MAX" -lt "$COPY_COUNT_MAX" ]; then
+  COPY_COUNT_MAX=$OPSX_SPIKE_COPY_COUNT_MAX
+fi
 SECTIONS=("Goal and scope" "Decisions" "Answers" "Spikes" "Conformance" "Found out of scope" "User answers" "Not covered" "Risks and notes for the proposal")
 TMPF=""
-trap 'rm -f "$TMPF" "$TMPF.s" "$TMPF.o"' EXIT
+SCRATCH=""
+trap 'rm -f "$TMPF" "$TMPF.s" "$TMPF.o"; if [ -n "$SCRATCH" ]; then rm -rf -- "$SCRATCH"; fi' EXIT
 
 HERE=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)
 QS=${OPSX_QUESTIONS_SH:-$HERE/../opsx-questions/questions.sh}
@@ -646,14 +653,39 @@ spike_set() {
 # under the spikes root. With --may-be-missing (abort) a vanished worktree is
 # still returned, so the spike can be closed and git's record pruned.
 open_worktree() {
-  local wt sroot
+  local wt sroot admin
   [ "$(spike_get state)" = open ] || die "spike $(basename -- "$SD") is $(spike_get state), not open."
   wt=$(spike_get worktree)
   sroot=$(canon "$(spikes_root)")
   case "$(canon "$wt")" in "$sroot"/?*) ;; *) die "spike worktree $wt is not under $sroot." ;; esac
-  if [ "${1:-}" = --may-be-missing ] && [ ! -e "$wt" ]; then printf '%s' "$wt"; return 0; fi
-  [ -d "$wt" ] && [ -f "$wt/.git" ] || die "spike worktree $wt is missing (plan.sh spike abort $(basename -- "$PD") $(basename -- "$SD") closes the spike)."
+  admin=$(spike_get gitdir)
+  if [ "${1:-}" = --may-be-missing ]; then
+    # abort: a vanished worktree, one without its .git file or with a changed
+    # one is still returned, so the spike can be closed (removed by path).
+    printf '%s' "$wt"; return 0
+  fi
+  if [ -L "$wt" ] || [ ! -d "$wt" ] || [ -L "$wt/.git" ] || [ ! -f "$wt/.git" ]; then
+    die "spike worktree $wt is missing or has no .git file (plan.sh spike abort $(basename -- "$PD") $(basename -- "$SD") closes the spike)."
+  fi
+  # The worktree is writable by the exec; its .git file must still point at the
+  # gitdir recorded at spike new, or git run here could read a planted config.
+  if [ -n "$admin" ] && [ "$(cat -- "$wt/.git")" != "gitdir: $admin" ]; then
+    die "the .git file of spike worktree $wt was changed; refusing to run git there (plan.sh spike abort $(basename -- "$PD") $(basename -- "$SD") removes it)."
+  fi
   printf '%s' "$wt"
+}
+
+# wt_git <wt> <git args...>: git in the spike worktree with the gitdir and the
+# common dir recorded at spike new (not the worktree's own .git or commondir
+# files, which an exec can write) and no fsmonitor.
+wt_git() {
+  local wt=$1 admin common; shift
+  admin=$(spike_get gitdir); common=$(spike_get commondir)
+  if [ -n "$admin" ] && [ -n "$common" ]; then
+    GIT_DIR=$admin GIT_COMMON_DIR=$common GIT_WORK_TREE=$wt git -C "$wt" -c core.fsmonitor=false "$@"
+  else
+    git -C "$wt" -c core.fsmonitor=false "$@"
+  fi
 }
 
 spike_new() {
@@ -682,20 +714,44 @@ spike_new() {
   [ ! -e "$wt" ] || die "$wt already exists; remove it or pick another spike id."
   git -C "$ROOT" rev-parse --verify -q HEAD >/dev/null || die "the repository has no commit to branch a spike from."
   git -C "$ROOT" worktree add --detach -q "$wt" HEAD >/dev/null 2>&1 || die "git worktree add failed for $wt."
+  local gitfile admin common
+  gitfile=$(cat -- "$wt/.git"); admin=${gitfile#gitdir: }
+  common=$(git -C "$ROOT" rev-parse --path-format=absolute --git-common-dir)
+  [ "$gitfile" != "$admin" ] && [ -d "$admin" ] && [ -d "$common" ] || die "unexpected .git file in $wt."
   mkdir -p "$PD/spikes/$id"
   : > "$PD/spikes/$id/exec.log"; : > "$PD/spikes/$id/execs.tsv"
   repo_refs > "$PD/spikes/$id/refs.before"
-  printf 'state=open\nworktree=%s\nnetwork=%s\ntimeout=%s\ncreated=%s\nhead=%s\n' \
-    "$wt" "$net" "$to" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$(git -C "$ROOT" rev-parse HEAD)" > "$PD/spikes/$id/spike.meta"
+  printf 'state=open\nworktree=%s\nnetwork=%s\ntimeout=%s\ncreated=%s\nhead=%s\ngitdir=%s\ncommondir=%s\n' \
+    "$wt" "$net" "$to" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$(git -C "$ROOT" rev-parse HEAD)" "$admin" "$common" > "$PD/spikes/$id/spike.meta"
   printf '%s\n' "$wt"
 }
 
-NET_PROBE=""
-can_unshare() {
-  if [ -z "$NET_PROBE" ]; then
-    if command -v unshare >/dev/null 2>&1 && unshare --user --net true >/dev/null 2>&1; then NET_PROBE=yes; else NET_PROBE=no; fi
+# Isolation probes (once per run, with the exact flags the exec then uses).
+# unshare_flags <net yes|no>: sets UNSHARE (array) and UNS_NET/UNS_PID (yes|no).
+UNSHARE=(); UNS_NET=no; UNS_PID=no
+unshare_flags() {
+  UNSHARE=(); UNS_NET=no; UNS_PID=no
+  command -v unshare >/dev/null 2>&1 || return 0
+  local pid=(--pid --fork --kill-child)
+  if [ "$1" = no ] && unshare --user --net "${pid[@]}" true >/dev/null 2>&1; then
+    UNSHARE=(unshare --user --net "${pid[@]}" --); UNS_NET=yes; UNS_PID=yes
+  elif unshare --user "${pid[@]}" true >/dev/null 2>&1; then
+    UNSHARE=(unshare --user "${pid[@]}" --); UNS_PID=yes
+    if [ "$1" = no ] && unshare --user --net true >/dev/null 2>&1; then UNSHARE=(unshare --user --net --); UNS_NET=yes; UNS_PID=no; fi
+  elif [ "$1" = no ] && unshare --user --net true >/dev/null 2>&1; then
+    UNSHARE=(unshare --user --net --); UNS_NET=yes
   fi
-  [ "$NET_PROBE" = yes ]
+}
+# sandbox_probe: sets PY (absolute python3 or empty), SB_FS and SB_SOCK (yes|no)
+# from spike-sandbox.py probe, which applies each layer in a child to test it.
+PY=""; SB_FS=no; SB_SOCK=no
+sandbox_probe() {
+  local out
+  PY=$(command -v python3 2>/dev/null || true)
+  [ -n "$PY" ] && [ -f "$HERE/spike-sandbox.py" ] || { PY=""; return 0; }
+  out=$("$PY" -I "$HERE/spike-sandbox.py" probe 2>/dev/null) || return 0
+  case $out in *landlock=[1-9]*) SB_FS=yes ;; esac
+  case $out in *seccomp=yes*) SB_SOCK=yes ;; esac
 }
 
 spike_exec() {
@@ -706,21 +762,52 @@ spike_exec() {
   shift
   [ $# -ge 1 ] || die "spike exec: no command after --."
   spike_dir "$plan" "$id"
-  local wt to net netlog cmdq rc=0 n start elapsed
+  local wt to net netlog fslog socklog proclog iso cmdq rc=0 n start elapsed
   wt=$(open_worktree)
+  # spike.meta is out of the exec's reach where Landlock works; its values are
+  # still checked again here rather than trusted.
   to=$(spike_get timeout); net=$(spike_get network)
+  is_uint "$to" && [ "$to" -ge 1 ] && [ "$to" -le 600 ] || die "spike.meta of $id holds an invalid timeout ($(one_line "$to")); refusing to run."
+  case $net in yes|no) ;; *) die "spike.meta of $id holds an invalid network value ($(one_line "$net")); refusing to run." ;; esac
   cmdq=$(printf '%q ' "$@"); cmdq=${cmdq% }
   TMPF=$(mktemp 2>/dev/null || mktemp -t opsxplan) || die "could not create a temp file."
-  local pre=()
-  if [ "$net" = yes ]; then
-    netlog="network: on (approved)"
-  elif can_unshare; then
-    netlog="network: off"; pre=(unshare --user --net --)
-  else
-    netlog="network: not enforced"
+  SCRATCH=$(mktemp -d 2>/dev/null || mktemp -d -t opsxspike) || die "could not create a scratch directory."
+  SCRATCH=$(cd -P -- "$SCRATCH" && pwd)
+  unshare_flags "$net"
+  sandbox_probe
+  local sb=() w admin common
+  if [ -n "$PY" ] && { [ "$SB_FS" = yes ] || [ "$SB_SOCK" = yes ]; }; then
+    sb=("$PY" -I "$HERE/spike-sandbox.py" run)
+    if [ "$SB_FS" = yes ]; then
+      sb+=(--landlock --write "$(cd -P -- "$wt" && pwd)" --write "$SCRATCH")
+      # git in the spike may write objects, refs and its own worktree admin dir
+      # (a branch it makes is reported by spike done); the common config, hooks
+      # and info stay read-only, and plan.sh never trusts the admin files.
+      admin=$(spike_get gitdir); common=$(spike_get commondir)
+      for w in "$admin" "$common/objects" "$common/refs" "$common/logs"; do
+        [ -n "$w" ] && [ -d "$w" ] && [ ! -L "$w" ] && sb+=(--write "$w")
+      done
+      for w in /dev/null /dev/zero /dev/full /dev/tty; do sb+=(--dev "$w"); done
+    fi
+    [ "$SB_SOCK" = yes ] && sb+=(--seccomp)
+    sb+=(--)
   fi
+  if [ "$net" = yes ]; then netlog="network: on (approved)"
+  elif [ "$UNS_NET" = yes ]; then netlog="network: off"
+  else netlog="network: not enforced"; fi
+  if [ "$SB_FS" = yes ]; then fslog="filesystem: read-only outside the worktree"; else fslog="filesystem: not enforced"; fi
+  if [ "$SB_SOCK" = yes ]; then socklog="unix sockets: blocked"; else socklog="unix sockets: not enforced"; fi
+  if [ "$UNS_PID" = yes ]; then proclog="processes: killed when the command ends"; else proclog="processes: not enforced"; fi
+  local gaps=()
+  [ "$net" = no ] && [ "$UNS_NET" = no ] && gaps+=(network)
+  [ "$SB_FS" = no ] && gaps+=(filesystem)
+  [ "$SB_SOCK" = no ] && gaps+=("unix sockets")
+  [ "$UNS_PID" = no ] && gaps+=(processes)
+  if [ "${#gaps[@]}" -eq 0 ]; then iso="isolation: full"
+  else iso="isolation: partial ($(IFS=,; printf '%s' "${gaps[*]}" | sed 's/,/, /g') not enforced)"; fi
+  local envv=(PATH="${PATH:-/usr/bin:/bin}" HOME="$SCRATCH" TMPDIR="$SCRATCH" LANG="${LANG:-C.UTF-8}" TERM=dumb OPSX_SPIKE_EXEC=1)
   start=$(date +%s)
-  ( cd -- "$wt" && exec timeout -k 5 "$to" "${pre[@]+"${pre[@]}"}" "$@" ) </dev/null >"$TMPF" 2>&1 || rc=$?
+  ( cd -- "$wt" && exec timeout -k 5 "$to" "${UNSHARE[@]+"${UNSHARE[@]}"}" env -i "${envv[@]}" "${sb[@]+"${sb[@]}"}" "$@" ) </dev/null >"$TMPF" 2>&1 || rc=$?
   elapsed=$(( $(date +%s) - start ))
   # timeout exits 124, or 137 when the command ignored TERM and was killed.
   if [ "$rc" -eq 137 ] && [ "$elapsed" -ge "$to" ]; then rc=124; fi
@@ -728,7 +815,7 @@ spike_exec() {
   {
     printf '=== exec %s %s\n' "$n" "$(date -u +%Y-%m-%dT%H:%M:%SZ)"
     printf 'command: %s\n' "$(one_line "$cmdq")"
-    printf '%s\n' "$netlog"
+    printf '%s\n' "$netlog" "$fslog" "$socklog" "$proclog" "environment: scrubbed" "$iso"
     printf 'timeout: %ss\n' "$to"
     printf -- '--- output\n'
     head -c "$EXEC_OUT_MAX" "$TMPF" | strip_ctrl
@@ -737,7 +824,7 @@ spike_exec() {
     if [ "$rc" -eq 124 ]; then printf 'timed out after %ss\n' "$to"; fi
     printf 'exit: %s\n' "$rc"
   } >> "$SD/exec.log"
-  printf '%s\t%s\t%s\t%s\n' "$n" "$rc" "$netlog" "$(one_line "$cmdq")" >> "$SD/execs.tsv"
+  printf '%s\t%s\t%s\t%s\t%s\n' "$n" "$rc" "$netlog" "$(one_line "$cmdq")" "$iso" >> "$SD/execs.tsv"
   head -c "$EXEC_OUT_MAX" "$TMPF" | strip_ctrl || true
   exit "$rc"
 }
@@ -748,11 +835,11 @@ repo_refs() {
   git -C "$ROOT" for-each-ref --format='%(refname) %(objectname)' 2>/dev/null | LC_ALL=C sort || true
 }
 
+# remove_worktree <wt>: removed by path (open_worktree checked it is under the
+# spikes root), without running git inside it, then pruned from git's list.
 remove_worktree() {
   local wt=$1
-  git -C "$ROOT" worktree remove --force "$wt" >/dev/null 2>&1 || true
-  # A worktree git no longer knows is removed by path (it is under the spikes root).
-  if [ -e "$wt" ] && [ -f "$wt/.git" ]; then rm -rf -- "$wt"; fi
+  if [ -L "$wt" ]; then rm -f -- "$wt"; elif [ -e "$wt" ]; then rm -rf -- "$wt"; fi
   git -C "$ROOT" worktree prune >/dev/null 2>&1 || true
 }
 
@@ -768,7 +855,7 @@ spike_done() {
   [ -n "$plan" ] && [ -n "$id" ] || die "usage: plan.sh spike done <plan> <id> --verdict confirmed|refuted|inconclusive"
   case "$verdict" in confirmed|refuted|inconclusive) ;; *) die "--verdict must be confirmed, refuted or inconclusive." ;; esac
   spike_dir "$plan" "$id"
-  local wt entry st path copied=() skipped=() deleted=() size
+  local wt entry st path copied=() skipped=() deleted=() size total=0 over=0
   wt=$(open_worktree)
   # Added, changed, untracked and git-ignored files (NUL-separated, no rename
   # pairs; -uall lists each file inside an untracked or ignored directory). The
@@ -787,12 +874,16 @@ spike_done() {
     [ -f "$wt/$path" ] || { skipped+=("$path (not a regular file)"); continue; }
     size=$(wc -c < "$wt/$path")
     if [ "$size" -gt "$COPY_MAX" ]; then skipped+=("$path (over $COPY_MAX bytes)"); continue; fi
+    # Total caps, so a large ignored tree (node_modules) cannot fill .opsx/plans.
+    if [ "${#copied[@]}" -ge "$COPY_COUNT_MAX" ] || [ $((total + size)) -gt "$COPY_TOTAL_MAX" ]; then over=$((over + 1)); continue; fi
+    total=$((total + size))
     if mkdir -p "$SD/$(dirname -- "$path")" 2>/dev/null && cp -P -- "$wt/$path" "$SD/$path" 2>/dev/null; then
       copied+=("$path")
     else
       skipped+=("$path (copy failed)")
     fi
-  done < <(git -C "$wt" status --porcelain=v1 -z --untracked-files=all --ignored)
+  done < <(wt_git "$wt" status --porcelain=v1 -z --untracked-files=all --ignored)
+  [ "$over" -eq 0 ] || skipped+=("$over more files (over the total cap of $COPY_COUNT_MAX files or $COPY_TOTAL_MAX bytes)")
   # Repository changes the spike made: refs created, changed or deleted, and
   # commits in the worktree. Reported, not undone.
   local f repo_changes=() wthead line
@@ -807,7 +898,7 @@ spike_done() {
   else
     repo_changes+=("refs not checked (spike opened before refs.before was recorded)")
   fi
-  wthead=$(git -C "$wt" rev-parse -q --verify HEAD 2>/dev/null || true)
+  wthead=$(wt_git "$wt" rev-parse -q --verify HEAD 2>/dev/null || true)
   if [ -n "$wthead" ] && [ "$wthead" != "$(spike_get head)" ]; then
     repo_changes+=("worktree HEAD moved: $(spike_get head) -> $wthead (a commit or checkout in the spike)")
   fi
@@ -816,11 +907,17 @@ spike_done() {
     printf 'verdict: %s\n' "$verdict"
     printf 'plan: %s\n' "$plan"
     printf 'head: %s\n' "$(spike_get head)"
-    printf 'network: %s\n' "$(spike_get network)"
+    printf 'network approved: %s\n' "$(spike_get network)"
+    # What the execs actually ran under (execs.tsv, written by plan.sh).
+    if [ -s "$SD/execs.tsv" ]; then
+      awk -F'\t' '{ n[$3]++; if ($5 != "") i[$5]++ } END { s=""; for (k in n) s = s (s=="" ? "" : "; ") k; print "enforced: " s; s=""; for (k in i) s = s (s=="" ? "" : "; ") k; if (s != "") print "enforced: " s }' "$SD/execs.tsv"
+    else
+      printf 'enforced: no exec\n'
+    fi
     printf 'timeout: %ss\n\n' "$(spike_get timeout)"
     printf '## Execs\n\n'
     if [ -s "$SD/execs.tsv" ]; then
-      awk -F'\t' '{ printf "- exec %s: `%s` exit=%s (%s)\n", $1, $4, $2, $3 }' "$SD/execs.tsv"
+      awk -F'\t' '{ printf "- exec %s: `%s` exit=%s (%s%s)\n", $1, $4, $2, $3, ($5 != "" ? "; " $5 : "") }' "$SD/execs.tsv"
     else
       printf -- '- none\n'
     fi
@@ -879,8 +976,22 @@ cmd_spike() {
   esac
 }
 
+# in_spike_exec: true when plan.sh runs inside a spike exec. The exec sets
+# OPSX_SPIKE_EXEC=1 (a belt: the command could drop it) and, where unshare
+# --user works, runs in a user namespace without a uid map, which it cannot
+# leave (empty /proc/self/uid_map). Landlock makes .opsx/plans/ read-only there
+# in any case, so no state could be written.
+in_spike_exec() {
+  [ -n "${OPSX_SPIKE_EXEC:-}" ] && return 0
+  [ -r /proc/self/uid_map ] && [ -z "$(cat /proc/self/uid_map 2>/dev/null)" ]
+}
+
 cmd=${1:-}
 [ $# -gt 0 ] && shift
+case "$cmd" in
+  -h|--help|help|"") ;;
+  *) if in_spike_exec; then die "plan.sh does not run inside a spike exec (a spike cannot create, close or approve spikes or change the plan)."; fi ;;
+esac
 case "$cmd" in
   new)         cmd_new "$@" ;;
   open)        cmd_open "$@" ;;

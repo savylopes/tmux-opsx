@@ -61,15 +61,24 @@ Before each run the skill calls `plan.sh fits <plan> <estimate>`. When that fail
 ### D5. Spike isolation layers
 1. User approval of a spike plan.
 2. A detached worktree of `HEAD` in the state directory, not under the repository, so a stray write cannot land in the checkout.
-3. `plan.sh spike exec` as the only shell. It runs `timeout`, and without `--network` it uses `unshare --user --net` (the command runs with network off) when that works on the host. Otherwise it runs the command and logs `network: not enforced`.
-4. On Claude Code, `spike-guard.sh`:
-   - allows `Write`/`Edit` only under an existing worktree, after `realpath`;
-   - allows `Bash` only for `<installed plan.sh> spike exec <plan> <id> -- …`, with no `;`, `&`, `|`, backticks, `$`, `<`, `>` or newline anywhere in the command.
+3. `plan.sh spike exec` as the only shell. It runs `timeout -k 5 <s>` around this chain, each layer only where the host allows it and each probed with the exact flags it then uses:
+   - `unshare --user [--net] --pid --fork --kill-child`: network off unless approved, and every process of the exec killed when the command ends or the timeout fires (a `setsid` child included);
+   - `env -i` with `PATH`, a scratch `HOME`/`TMPDIR` outside the worktree and `.opsx/plans/` (removed afterwards), `LANG`, `TERM=dumb` and `OPSX_SPIKE_EXEC=1`;
+   - `python3 -I spike-sandbox.py run`, next to `plan.sh`: Landlock makes the filesystem read-only except the worktree, the scratch directory, the common git dir's `objects/`, `refs/`, `logs/` and the worktree's own git directory (so `git branch` and `git commit` work and are reported, while the git config, hooks, `.opsx/plans/`, `~/.claude` and the guard are not writable), and a seccomp filter makes `socket(AF_UNIX)`, `io_uring_setup` and any foreign-ABI syscall fail, so host Unix sockets (tmux, ssh-agent, D-Bus, docker) cannot be reached. Inherited descriptors above 2 are closed. A layer it was asked for and cannot apply stops it with exit 125 before the command runs.
 
-   The arguments after `--` reach `exec` as an argv, and exec runs them without a shell. A spike that needs a pipeline writes a script file and execs `bash script.sh`, which runs inside the worktree under the timeout and network rule.
-5. No commit or push. The worktree is detached, and `spike done` removes it.
-- **Why:** the whole layering mirrors the `monitor-guard.sh` pattern that already works in production.
-- **Known gap:** the guard cannot stop `bash script.sh`, or any other argv after `--`, from writing or acting outside the worktree once it runs. The approval (the user sees the planned files and command) and the timeout are the controls there. This is stated in the README.
+   The exec log and `execs.tsv` record what was enforced per exec (`network: off|on (approved)|not enforced`, filesystem, unix sockets, processes, `isolation: full|partial (...)`), and `result.md` repeats it per exec rather than the approved value in `spike.meta`. The timeout (1-600) and network (`yes|no`) read back from `spike.meta` are validated again; another value refuses the exec.
+4. `plan.sh` refuses every command inside an exec: `OPSX_SPIKE_EXEC` as a belt, and the user namespace without a uid map (empty `/proc/self/uid_map`), which the exec cannot leave. Landlock keeps `.opsx/plans/` read-only there anyway, so a nested `spike new --network`, `spike done`, `accept` or `scope` cannot change the plan.
+5. The worktree's `.git` file is writable by an exec. `spike new` records its gitdir and the common dir in `spike.meta`; `spike exec` and `spike done` refuse when the `.git` file changed, `spike done` runs git there with `GIT_DIR`/`GIT_COMMON_DIR` from `spike.meta` and `core.fsmonitor=false`, and `done`/`abort` remove the worktree by path and prune it, without running git inside it.
+6. On Claude Code, `spike-guard.sh`:
+   - allows `Write`/`Edit` only under an existing worktree of the session's repository (its `.git` gitdir lies in the session's common git dir), after `realpath`;
+   - allows `Bash` only for `<installed plan.sh> spike exec <plan> <id> -- …`, with none of `;`, `&`, `|`, backticks, `$`, `<`, `>`, `(`, `)`, `{`, `}`, `[`, `]`, `*`, `?`, `~`, `!` or a line break anywhere in the command.
+
+   The arguments after `--` reach `exec` as an argv, and exec runs them without a shell. A spike that needs a pipeline writes a script file and execs `bash script.sh`, confined like any other argv.
+7. On OpenCode `edit` asks (an `edit: allow` would cover the project checkout and leave only the worktree, outside the project, to `external_directory`), and bash is denied except `plan.sh spike exec*`.
+8. No commit or push. The worktree is detached, and `spike done` removes it. It copies at most 1 MiB per file and 2000 files or 20 MiB in all.
+- **Why:** the guard mirrors the `monitor-guard.sh` pattern that already works in production; a guard over the argv cannot see what a script does, so the confinement lives in `spike exec` itself. Landlock and seccomp need no privileges and no user namespace, so they hold on hosts that restrict unprivileged user namespaces (Ubuntu's AppArmor default), where a mount namespace with a tmpfs `/tmp` is not available.
+- **Alternative:** a mount namespace (read-only bind mounts, tmpfs over `/tmp` and `$XDG_RUNTIME_DIR`). Rejected for now: it needs `unshare --map-root-user --mount`, which such hosts refuse, so it would be an untested path on them. `bwrap` is not assumed to be installed.
+- **Known gap:** a layer the host lacks is logged `not enforced`, and then an exec can write anywhere the user can (the guard, `~/.claude/settings.json`, `.git/hooks`, `spike.meta`), reach host sockets or outlive the timeout. With every layer on it can still read what the user can and create or move refs (reported, not undone). This is stated in the README.
 
 ### D6. Spike state lives outside the repository
 Worktrees go to `${XDG_STATE_HOME:-~/.local/state}/tmux-opsx/spikes/<project>-<plan>-<id>/`, where `<project>` is the basename of the main checkout. The guard trusts only paths under that directory that `git worktree list` of some repository reports. In practice the guard checks for a `.git` file inside the candidate directory under the spikes root, which keeps it fast and needs no repository argument.

@@ -8,7 +8,7 @@
 - [x] 1.2 Add:
   - `link` (refuses a run id with no `.opsx/questions/<id>/`);
   - `charge`;
-  - `budget`, which recomputes `used` from each linked run's `questions.sh status` (question `subagents=` + `coverage subagents=`), charges and finished spikes;
+  - `budget`, which recomputes `used` from each linked run's `questions.sh status` (question `subagents=` + `coverage subagents=`), charges and the spikes created (an aborted spike included);
   - `estimate settle|challenge` (`3*N*R`, `2*N`);
   - `fits`;
   - `uncovered`;
@@ -33,7 +33,7 @@
   Verify with "Criteria stored", "Bad criterion id", "Matrix from cover records" and "Invalidated criterion".
 - [x] 2.2 Add:
   - `scope <plan> <item> in|out <reason>`, with `out` items listed by `status` under found out of scope;
-  - `accept <plan> <crit>` (reason on stdin, saved like `answer` as `answers/<crit>.md`);
+  - `accept <plan> <crit>` (reason on stdin, saved like `answer` but as `answers/<crit>.accept.md`, apart from the item answers);
   - `ready` (exit 0 only with `G1` present and not invalidated, and every `C` criterion covered, accepted or out of scope, else exit 1 printing each blocking criterion).
 
   Verify with "Out-of-scope item set aside", "Missing criterion blocks" and "Accepted criterion passes".
@@ -53,13 +53,13 @@
   Add `spike abort`. Verify with "Spike round trip" (branches and log unchanged) and "Spike cap" in a scratch repo with a scratch `XDG_STATE_HOME`.
 - [x] 3.2 Add `spike exec <plan> <id> -- <argv...>`:
   - runs the argv without a shell (`cd` into the worktree, `timeout`), appends the command, exit code and output (capped at 64 KiB) to the exec log, and exits with the command's code or 124;
-  - without `--network`, probes `unshare --user --net true` once: when it works, runs the command inside it and logs `network: off`; otherwise logs `network: not enforced`.
+  - without `--network`, runs it inside `unshare --user --net` when the probe with the same flags works and logs `network: off`; otherwise logs `network: not enforced` (the other layers: task 7.1).
 
   Verify with "Timeout" and "Network state recorded".
 - [x] 3.3 Create `skills/opsx-plan/spike-guard.sh` (`PreToolUse` JSON on stdin, modelled on `skills/opsx-pr/monitor-guard.sh`):
   - allow `Read`/`Glob`/`Grep`;
-  - allow `Write`/`Edit` only when `realpath -m` of `file_path` is under the spikes state directory, inside a directory that holds a `.git` file;
-  - allow `Bash` only for `<installed plan.sh path> spike exec …`, with none of `;&|` backtick `$<>` or a newline;
+  - allow `Write`/`Edit` only when `realpath -m` of `file_path` is under the spikes state directory, inside a directory that holds a `.git` file whose gitdir lies in the session repository's common git dir, never the `.git` file itself;
+  - allow `Bash` only for `<installed plan.sh path> spike exec <plan> <id> -- …`, with none of `;&|` backtick `$<>(){}[]*?~!` or a line break;
   - deny everything else with a reason, and deny unparseable input.
 
   Verify with "Write outside the worktree denied", "Write inside the worktree allowed" and "Other Bash denied" by piping hook JSON into the script.
@@ -99,10 +99,10 @@
 ## 6. Install, uninstall, docs
 
 - [x] 6.1 `install.sh`:
-  - an `install_plan_skill` over `questions_skill_roots` (`SKILL.md`, `plan.sh` and `spike-guard.sh` made executable);
+  - an `install_plan_skill` over `questions_skill_roots` (`SKILL.md`, and `plan.sh`, `spike-guard.sh` and `spike-sandbox.py` made executable);
   - `ops-spike` via `install_claude_agent`, with the guard path and the `claude.spike` model, and with the awk guard pattern widened to `(monitor|webfetch|spike)-guard\.sh`;
   - `install_cursor_agent` without readonly;
-  - a new `spike` mode for `install_opencode_agent` (edit allow, task deny, bash `"*": deny` plus `"<plan.sh> spike exec*": allow`);
+  - a new `spike` mode for `install_opencode_agent` (edit ask, task deny, bash `"*": deny` plus `"<plan.sh> spike exec*": allow`);
   - nothing for Codex or Gemini;
   - `--skip-plan` (help text and header comment);
   - uninstall removal of the skill folders and the agent files, keeping `.opsx/plans/` and the spikes state.
@@ -117,6 +117,13 @@
 
   Verify with "README entries".
 - [x] 6.3 Run `bash tests/test-plan.sh`, `bash tests/test-questions.sh`, `bash tests/test-agent-models.sh` and `openspec validate add-opsx-plan --strict`. Verify that all of them pass. (Qualified: `tests/test-questions.sh` has 2 failures that also occur on `main`, from the archived `add-opsx-questions` change; see 5.1. The other three pass.)
+
+## 7. Spike confinement (security round)
+
+- [x] 7.1 `skills/opsx-plan/spike-sandbox.py` (Landlock read-only filesystem except the worktree, scratch dir and git objects/refs/logs/worktree dir; seccomp blocking `socket(AF_UNIX)`, `io_uring_setup` and foreign ABIs; inherited fds closed; exit 125 when a requested layer fails) and `spike exec` running `timeout` → `unshare --user [--net] --pid --fork --kill-child` → `env -i` → the sandbox, each layer probed with its exact flags and logged per exec (`isolation: full|partial (...)`), the timeout and network re-checked on read. Verify with "Exec cannot rewrite its spike meta", "Environment scrubbed", "No host Unix socket from a spike" (private `tmux -L` server), "No process outlives the exec", "Isolation recorded per exec" and "Changed spike meta refused".
+- [x] 7.2 `plan.sh` refuses every command inside an exec (`OPSX_SPIKE_EXEC`, or an unmapped user namespace). Verify with "Nested spike new refused", also with the marker removed.
+- [x] 7.3 The worktree `.git` file is checked against the gitdir recorded at `spike new`; `spike done` runs git with `GIT_DIR`/`GIT_COMMON_DIR` from `spike.meta`; `done`/`abort` remove the worktree by path; `abort` closes a spike whose worktree lost its `.git` file. Copy caps of 2000 files or 20 MiB in total. Guard writes limited to the session repository's spike worktrees. OpenCode `edit: ask`. Verify with the matching `tests/test-plan.sh` cases, "Total cap" and "Write into another repository's spike worktree denied".
+- [x] 7.4 README "Gaps", design D5 and the spec delta describe what is enforced and what is not.
 
 ## Workflow follow-up
 
