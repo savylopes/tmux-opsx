@@ -124,7 +124,8 @@
 - [x] 7.2 `plan.sh` refuses every command inside an exec (`OPSX_SPIKE_EXEC`, or an unmapped user namespace). Verify with "Nested spike new refused", also with the marker removed.
 - [x] 7.3 The worktree `.git` file is checked against the gitdir recorded at `spike new`; `spike done` runs git with `GIT_DIR`/`GIT_COMMON_DIR` from `spike.meta`; `done`/`abort` remove the worktree by path; `abort` closes a spike whose worktree lost its `.git` file. Copy caps of 2000 files or 20 MiB in total. Guard writes limited to the session repository's spike worktrees. OpenCode `edit: ask`. Verify with the matching `tests/test-plan.sh` cases, "Total cap" and "Write into another repository's spike worktree denied".
 - [x] 7.4 Exec without a controlling terminal (`setsid`), the sandbox as PID 1 (forwards TERM), no PID namespace without it; `spike done` runs git confined (`--ignore-submodules=all`, `GIT_OPTIONAL_LOCKS=0`); the checkout of a worktree from `<spikes root>/<worktree>.repo`. Verify with "Planted filter does not run" and the tty, commondir and fallback cases in `tests/test-plan.sh`.
-- [x] 7.5 README "Gaps", design D5 and the spec delta describe what is enforced and what is not.
+- [x] 7.5 Git objects read-only to an exec (refs and reflogs stay writable, so `git branch` works and is reported); the Claude Code hook command `bash <guard> || exit 2` (fails closed when the guard cannot run); `spike done` unlocks the worktree before pruning; `network: on (approved; spike.meta not protected ...)` without the filesystem layer. Verify with "Exec cannot delete git objects or commit" and "Installed spike hook fails closed".
+- [x] 7.6 README "Gaps", design D5 and the spec delta describe what is enforced and what is not.
 
 ## Workflow follow-up
 

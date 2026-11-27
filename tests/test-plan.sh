@@ -228,15 +228,18 @@ ok "unsafe spike id refused" '[ $rc -eq 2 ]'
 (cd "$R2" && "$P" new n --source text:n >/dev/null && "$P" spike new n S1 --network >/dev/null && "$P" spike exec n S1 -- true >/dev/null)
 ok "--network spike logs network: on" 'grep -q "^network: on" "$R2/.opsx/plans/n/spikes/S1/exec.log"'
 # Review F4: refs and commits a spike makes are reported in result.md.
+git -C "$R2" commit -q --allow-empty -m second
 (cd "$R2" && "$P" new rf --source text:rf >/dev/null && "$P" spike new rf S1 >/dev/null)
 wtf=$SROOT/r2-rf-S1
 (cd "$R2" && "$P" spike exec rf S1 -- git branch spike-evil >/dev/null)
-(cd "$R2" && "$P" spike exec rf S1 -- git -c user.email=t@t -c user.name=t commit -q --allow-empty -m spike >/dev/null)
+# The git objects are read-only to an exec (Landlock), so a moved HEAD comes
+# from a checkout of an existing commit rather than a new commit.
+(cd "$R2" && "$P" spike exec rf S1 -- git checkout -q --detach HEAD~1 >/dev/null 2>&1)
 mkdir -p "$wtf/spike.meta"; printf 'x\n' > "$wtf/spike.meta/x"; printf 'y\n' > "$wtf/kept.txt"
 (cd "$R2" && "$P" spike "done" rf S1 --verdict inconclusive >/dev/null 2>"$SP/rf.err"); rc=$?
 RF=$R2/.opsx/plans/rf/spikes/S1/result.md
 ok "spike done reports a branch created during the spike" '[ $rc -eq 0 ] && grep -q "^- ref created: refs/heads/spike-evil " "$RF" && grep -q "spike-evil" "$SP/rf.err"'
-ok "spike done reports a commit made in the worktree" 'grep -q "^- worktree HEAD moved: " "$RF"'
+ok "spike done reports a moved worktree HEAD (a checkout or commit in the spike)" 'grep -q "^- worktree HEAD moved: " "$RF"'
 ok "spike done skips a path under a reserved name, copies the rest, removes the worktree" 'grep -q "spike.meta/x (reserved name)" "$RF" && [ -f "$R2/.opsx/plans/rf/spikes/S1/kept.txt" ] && [ ! -e "$wtf" ] && grep -q "^state=done" "$R2/.opsx/plans/rf/spikes/S1/spike.meta"'
 ok "a clean spike reports no repository changes" 'sed -n "/^## Repository changes/,/^Exec log/p" "$R2/.opsx/plans/p/spikes/S1/result.md" | grep -qx -- "- none"'
 git -C "$R2" branch -q -D spike-evil
@@ -254,10 +257,9 @@ wt5=$(cd "$R5" && "$P" spike new p S1)
 printf '#!/bin/sh\necho log > probe.log\nmkdir -p out\necho res > out/res.txt\n' > "$wt5/probe.sh"
 (cd "$R5" && "$P" spike exec p S1 -- bash probe.sh >/dev/null)
 old_a=$(git -C "$R5" rev-parse keep-a)
-(cd "$R5" && "$P" spike exec p S1 -- git -c user.email=t@t -c user.name=t commit -q --allow-empty -m moved >/dev/null)
-new_a=$(git -C "$wt5" rev-parse HEAD)
-(cd "$R5" && "$P" spike exec p S1 -- git branch -f keep-a HEAD >/dev/null)
-# Deleting a ref needs packed-refs.lock in the common git dir, which is
+new_a=$(git -C "$R5" rev-parse HEAD~1)
+(cd "$R5" && "$P" spike exec p S1 -- git branch -f keep-a HEAD~1 >/dev/null)
+# `git branch -D` needs packed-refs.lock in the common git dir, which is
 # read-only to an exec where Landlock works; the deletion is made from the
 # main checkout during the spike (as another session would) and reported.
 git -C "$R5" branch -q -D drop-b
@@ -311,6 +313,12 @@ if [ "$HAS_LL" = yes ]; then
 else
   ok "Filesystem layer missing: logged as not enforced" 'grep -qx "filesystem: not enforced" "$L7" && grep -q "isolation: partial" "$L7"'
   git -C "$R7" checkout -q README.md; rm -f "$R7/.git/hooks/post-checkout"
+fi
+if [ "$HAS_LL" = yes ]; then
+  obj=$(find "$R7/.git/objects" -mindepth 1 -maxdepth 1 -name '??' | head -n1)
+  (cd "$R7" && "$P" spike exec s S1 -- rm -rf "$obj" >/dev/null 2>&1)
+  (cd "$R7" && "$P" spike exec s S1 -- git -c user.email=t@t -c user.name=t commit -q --allow-empty -m x >/dev/null 2>&1); rc=$?
+  ok "Exec cannot delete git objects or commit (objects read-only)" '[ -d "$obj" ] && [ $rc -ne 0 ] && [ "$(git -C "$R7" rev-list --all | wc -l)" -eq 1 ]'
 fi
 cp "$M7/spike.meta" "$SP/meta7"
 sed -i 's/^timeout=.*/timeout=601/' "$M7/spike.meta"
@@ -500,7 +508,7 @@ if command -v shellcheck >/dev/null 2>&1; then
 fi
 
 # ---------------------------------------------------------------- 4.1 agent
-ok "Agent definition: name, six tools, hook names spike-guard.sh" 'fm "$AG" | grep -qx "name: \"ops-spike\"" && fm "$AG" | grep -qx "tools: \[Read, Glob, Grep, Write, Edit, Bash\]" && fm "$AG" | grep -q "matcher: \"Write|Edit|Bash\"" && fm "$AG" | grep -q "command: \"\$HOME/.claude/skills/opsx-plan/spike-guard.sh\"" && fm "$AG" | grep -qx "model: inherit"'
+ok "Agent definition: name, six tools, hook names spike-guard.sh" 'fm "$AG" | grep -qx "name: \"ops-spike\"" && fm "$AG" | grep -qx "tools: \[Read, Glob, Grep, Write, Edit, Bash\]" && fm "$AG" | grep -q "matcher: \"Write|Edit|Bash\"" && fm "$AG" | grep -q "command: \"bash \$HOME/.claude/skills/opsx-plan/spike-guard.sh || exit 2\"" && fm "$AG" | grep -qx "model: inherit"'
 ok "Agent definition: limits (worktree, spike exec, no commit/push, no unnamed install, no unapproved network)" 'grep -q "Only the brief.s worktree" "$AG" && grep -q "Shell only through \`plan.sh spike exec\`" "$AG" && grep -q "A pipeline goes in a script file" "$AG" && grep -q "No commit and no push" "$AG" && grep -q "No unnamed installs" "$AG" && grep -q "No unapproved network" "$AG"'
 ok "Verdict line documented, followed by files and exit codes" 'grep -qx "VERDICT: confirmed|refuted|inconclusive" "$AG" && grep -qx "files:" "$AG" && grep -q "exit=<code>" "$AG"'
 
@@ -566,7 +574,15 @@ out=$(run_install); rc=$?
 ok "Install: plan.sh executable in every skill folder" '[ $rc -eq 0 ] && [ -x "$IH/.claude/skills/opsx-plan/plan.sh" ] && [ -x "$IH/.claude/skills/opsx-plan/spike-guard.sh" ] && [ -x "$IH/.claude/skills/opsx-plan/spike-sandbox.py" ] && [ -f "$IH/.claude/skills/opsx-plan/SKILL.md" ] && [ "$(n_p_dirs)" -eq 6 ]'
 ok "Install: verify reports plan files without warnings" 'printf "%s" "$out" | grep -q "plan.sh and spike-guard.sh parse" && ! printf "%s" "$out" | grep -E "missing|not executable|failed to parse" | grep -qE "opsx-plan|spike"'
 CA=$IH/.claude/agents/opsx-spike.md
-ok "Installed for Claude and Cursor: guard path and model from models.conf" 'fm "$CA" | grep -qxF "          command: '"'"'$IH/.claude/skills/opsx-plan/spike-guard.sh'"'"'" && fm "$CA" | grep -qx "model: sonnet" && [ -f "$IH/.cursor/agents/opsx-spike.md" ]'
+ok "Installed for Claude and Cursor: guard path and model from models.conf" 'fm "$CA" | grep -qxF "          command: '"'"'bash $IH/.claude/skills/opsx-plan/spike-guard.sh || exit 2'"'"'" && fm "$CA" | grep -qx "model: sonnet" && [ -f "$IH/.cursor/agents/opsx-spike.md" ]'
+# Security round: the hook fails closed. An exec can change file modes (Landlock
+# does not cover chmod); a guard that cannot run must still block (exit 2).
+hc=$(fm "$CA" | sed -n "s/^ *command: '\(.*\)'\$/\1/p")
+chmod 000 "$IH/.claude/skills/opsx-plan/spike-guard.sh"
+printf '{"tool_name":"Bash","tool_input":{"command":"git push"}}' | sh -c "$hc" >/dev/null 2>&1; rc=$?
+chmod 755 "$IH/.claude/skills/opsx-plan/spike-guard.sh"
+printf '{"tool_name":"Read","tool_input":{"file_path":"/etc/hostname"}}' | sh -c "$hc" >/dev/null 2>&1; rc2=$?
+ok "Installed spike hook fails closed: an unreadable guard blocks (exit 2), a working one allows Read" '[ -n "$hc" ] && [ $rc -eq 2 ] && [ $rc2 -eq 0 ]'
 ok "Cursor spike: no hook, not readonly" '! fm "$IH/.cursor/agents/opsx-spike.md" | grep -qE "hooks:|spike-guard|readonly"'
 ok "No spike agent for Codex or Gemini" '[ ! -e "$IH/.codex/agents/ops-spike.toml" ] && [ ! -e "$IH/.gemini/agents/opsx-spike.md" ]'
 OS=$IH/.config/opencode/agents/ops-spike.md

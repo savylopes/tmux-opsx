@@ -279,7 +279,7 @@ When the spike was created without `--network`, `plan.sh spike exec` SHALL run t
 - **THEN** the exec log records either `network: off` or `network: not enforced`
 
 ### Requirement: Spike exec confinement
-`plan.sh spike exec` SHALL run the command with a scrubbed environment: `PATH`, a scratch `HOME` and `TMPDIR` outside the worktree and `.opsx/plans/`, `LANG`, `TERM` and `OPSX_SPIKE_EXEC=1`, and nothing else. Where the host allows it, the filesystem SHALL be read-only except the worktree, the scratch directory and the git objects, refs and worktree directory of the repository.
+`plan.sh spike exec` SHALL run the command with a scrubbed environment: `PATH`, a scratch `HOME` and `TMPDIR` outside the worktree and `.opsx/plans/`, `LANG`, `TERM` and `OPSX_SPIKE_EXEC=1`, and nothing else. Where the host allows it, the filesystem SHALL be read-only except the worktree, the scratch directory and the refs, reflogs and worktree directory of the repository; the git objects SHALL stay read-only.
 
 #### Scenario: Exec cannot rewrite its spike meta
 - **WHEN** an exec runs a script that edits `spike.meta` to `network=yes`, writes a file in `.git/hooks/` and changes the checkout's `README.md`, on a host with Landlock

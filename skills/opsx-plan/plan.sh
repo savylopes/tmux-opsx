@@ -78,7 +78,7 @@
 #             "not enforced"): network off without --network (unshare --user
 #             --net; network: off), every process killed at the end or the
 #             timeout (--pid --fork --kill-child), the filesystem read-only
-#             except the worktree, the scratch dir and git objects/refs/logs and
+#             except the worktree, the scratch dir and git refs/logs and
 #             the worktree's git dir (Landlock), no Unix sockets (seccomp); the
 #             last two through spike-sandbox.py next to this script. The timeout
 #             and network value in spike.meta are checked again. Appends the
@@ -830,11 +830,12 @@ spike_exec() {
     sb=("$PY" -I "$HERE/spike-sandbox.py" run)
     if [ "$SB_FS" = yes ]; then
       sb+=(--landlock --write "$(cd -P -- "$wt" && pwd)" --write "$SCRATCH")
-      # git in the spike may write objects, refs and its own worktree admin dir
-      # (a branch it makes is reported by spike done); the common config, hooks
-      # and info stay read-only, and plan.sh never trusts the admin files.
+      # git in the spike may write refs, reflogs and its own worktree admin dir
+      # (a branch it makes, moves or deletes is reported by spike done); the
+      # objects (no commit, and no object can be deleted), the common config,
+      # hooks and info stay read-only, and plan.sh never trusts the admin files.
       admin=$(spike_get gitdir); common=$(spike_get commondir)
-      for w in "$admin" "$common/objects" "$common/refs" "$common/logs"; do
+      for w in "$admin" "$common/refs" "$common/logs"; do
         [ -n "$w" ] && [ -d "$w" ] && [ ! -L "$w" ] && sb+=(--write "$w")
       done
       for w in /dev/null /dev/zero /dev/full; do sb+=(--dev "$w"); done
@@ -842,7 +843,8 @@ spike_exec() {
     [ "$SB_SOCK" = yes ] && sb+=(--seccomp)
     sb+=(--)
   fi
-  if [ "$net" = yes ]; then netlog="network: on (approved)"
+  if [ "$net" = yes ] && [ "$SB_FS" = no ]; then netlog="network: on (approved; spike.meta not protected from earlier execs)"
+  elif [ "$net" = yes ]; then netlog="network: on (approved)"
   elif [ "$UNS_NET" = yes ]; then netlog="network: off"
   else netlog="network: not enforced"; fi
   if [ "$SB_FS" = yes ]; then fslog="filesystem: read-only outside the worktree"; else fslog="filesystem: not enforced"; fi
@@ -889,6 +891,9 @@ repo_refs() {
 # spikes root), without running git inside it, then pruned from git's list.
 remove_worktree() {
   local wt=$1
+  # An exec can lock its own worktree (a `locked` file in its admin dir),
+  # which prune would skip.
+  git -C "$ROOT" worktree unlock "$wt" >/dev/null 2>&1 || true
   if [ -L "$wt" ]; then rm -f -- "$wt"; elif [ -e "$wt" ]; then rm -rf -- "$wt"; fi
   rm -f -- "$wt.repo"
   git -C "$ROOT" worktree prune >/dev/null 2>&1 || true

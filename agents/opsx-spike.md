@@ -8,7 +8,7 @@ hooks:
     - matcher: "Write|Edit|Bash"
       hooks:
         - type: command
-          command: "$HOME/.claude/skills/opsx-plan/spike-guard.sh"
+          command: "bash $HOME/.claude/skills/opsx-plan/spike-guard.sh || exit 2"
 ---
 
 # Spike Agent
