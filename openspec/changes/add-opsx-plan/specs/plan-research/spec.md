@@ -314,6 +314,13 @@ Where the host allows it, `plan.sh spike exec` SHALL block the creation of Unix 
 - **WHEN** `spike.meta` is edited to `timeout=601` and `plan.sh spike exec p S1 -- true` runs
 - **THEN** it exits 2 naming the invalid timeout, and the command does not run
 
+### Requirement: Spike done does not trust the worktree
+`plan.sh spike done` SHALL run git in the spike worktree confined like an exec where the host allows it, with the gitdir and common dir recorded at `spike new`, and SHALL say in `result.md` whether it ran confined. Called from inside a spike worktree, `plan.sh` SHALL find the checkout from a record in the spikes root, not from the worktree's git files.
+
+#### Scenario: Planted filter does not run
+- **WHEN** an exec creates a nested repository with a clean filter that writes a marker file outside the worktree, and `plan.sh spike done` runs
+- **THEN** the marker file does not exist and `result.md` has a `done: git status ran` line
+
 ### Requirement: Plan commands refused inside a spike exec
 `plan.sh` SHALL refuse every command except `--help` when it runs inside a spike exec, so a spike cannot create, approve or close spikes or change the plan.
 

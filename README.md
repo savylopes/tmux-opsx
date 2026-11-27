@@ -758,8 +758,10 @@ Before `/opsx:propose` writes a change, `/opsx-plan` answers every question the 
   - network off without approval: `unshare --user --net` (`network: off`);
   - the filesystem read-only except the worktree, the scratch directory and the repository's git objects, refs and the worktree's own git directory: Landlock, so an exec cannot write `.opsx/plans/` (its `spike.meta`), the checkout, the git config or hooks, `~/.claude` or the guard;
   - no Unix sockets: a seccomp filter, so the tmux server, ssh-agent, D-Bus or docker cannot be reached;
-  - no process left behind at the end or the timeout: `unshare --pid --fork --kill-child`;
-  - `plan.sh` refuses every command inside an exec, so a spike cannot open, approve or close spikes or change the plan.
+  - no process left behind at the end or the timeout: `unshare --pid --fork --kill-child`, with `spike-sandbox.py` as the namespace's init;
+  - no controlling terminal (a new session), so an exec cannot write to or type into your terminal;
+  - `plan.sh` refuses every command inside an exec, so a spike cannot open, approve or close spikes or change the plan;
+  - `plan.sh` never trusts what an exec can write: `spike done` runs its `git status` in the worktree confined the same way (a planted filter or nested repository cannot run outside it), a changed `.git` file stops `exec` and `done` (`abort` still closes the spike), and from inside a worktree the checkout comes from `<spikes root>/<worktree>.repo`, not from the worktree's git files.
 
   Each exec logs what was enforced (`network: off`, `filesystem: read-only outside the worktree`, `unix sockets: blocked`, `processes: killed when the command ends`, `isolation: full`); a layer the host lacks is logged `not enforced` and the exec `isolation: partial (...)`, and `result.md` repeats it per exec;
 - on Claude Code a `PreToolUse` hook (`spike-guard.sh`) allows `Write`/`Edit` only inside a spike worktree of the session's repository and `Bash` only for the installed `plan.sh spike exec` with none of `; & | $ < > ( ) { } [ ] * ? ~ !`, a backtick or a line break in the command (the argv after `--` is otherwise free); on OpenCode bash is denied except `plan.sh spike exec` and each edit asks for approval;

@@ -72,23 +72,34 @@
 #             when the plan already has max-spikes spikes.
 # spike exec <plan> <id> -- <command...>
 #             runs the argv without a shell, in the worktree, under the timeout,
-#             stdin from /dev/null. Without --network it runs inside
-#             `unshare --user --net` when the host allows it (log: network: off),
-#             else as is (log: network: not enforced). Appends the command, the
-#             network state, the output (capped at 64 KiB) and the exit code to
-#             spikes/<id>/exec.log; exits with the command's code, 124 on timeout.
+#             stdin from /dev/null, with a scrubbed environment (PATH, scratch
+#             HOME/TMPDIR, LANG, TERM, OPSX_SPIKE_EXEC=1) and no controlling
+#             terminal. Each layer where the host allows it (else logged
+#             "not enforced"): network off without --network (unshare --user
+#             --net; network: off), every process killed at the end or the
+#             timeout (--pid --fork --kill-child), the filesystem read-only
+#             except the worktree, the scratch dir and git objects/refs/logs and
+#             the worktree's git dir (Landlock), no Unix sockets (seccomp); the
+#             last two through spike-sandbox.py next to this script. The timeout
+#             and network value in spike.meta are checked again. Appends the
+#             command, what was enforced (isolation: full|partial), the output
+#             (capped at 64 KiB) and the exit code to spikes/<id>/exec.log and
+#             execs.tsv; exits with the command's code, 124 on timeout. plan.sh
+#             itself refuses every command inside an exec.
 # spike done <plan> <id> --verdict confirmed|refuted|inconclusive
 #             copies every added or changed file of the worktree, git-ignored
-#             ones included (no symlinks, at most 1 MiB each; a file left out
+#             ones included (no symlinks, at most 1 MiB each and 2000 files or
+#             20 MiB in all; git there runs confined like an exec; a file left out
 #             is listed under "Not copied") to .opsx/plans/<plan>/spikes/<id>/, writes
 #             result.md (verdict, network, each exec and its exit code, the
 #             files, and any ref created, changed or deleted in the repository
 #             or commit made in the worktree since spike new, which is also
-#             warned about on stderr) and removes the worktree (git worktree
-#             remove --force, prune). It does not undo those repository changes.
+#             warned about on stderr) and removes the worktree (by path, then
+#             git worktree prune). It does not undo those repository changes.
 # spike abort <plan> <id>
 #             removes the worktree without copying anything. A worktree that
-#             is already gone is pruned, so the spike can still be closed.
+#             is already gone, lost its .git file or has a changed one is
+#             removed by path and pruned, so the spike can still be closed.
 #
 # Exit status: 0 ok, 1 check failed (fits, ready, open, continue on a missing
 # plan), 2 usage or input error.
@@ -152,16 +163,29 @@ main_checkout() {
 # repo_root <dir>: the git top level of <dir> (or the cwd), like questions.sh,
 # so plans, linked runs and cited answers share one .opsx/. Inside a spike
 # worktree (under the spikes state directory) it is the main checkout instead.
+#
+# Git is not run inside a spike worktree to find it: the worktree, its .git file
+# and its git admin directory are writable by an exec. spike new records the
+# checkout in <spikes root>/<worktree name>.repo, which an exec cannot write.
 repo_root() {
-  local d=${1:-.} top sroot main
+  local d=${1:-.} top sroot rel reg
   [ -d "$d" ] || die "$d is not a directory."
+  sroot=$(canon "$(spikes_root)")
+  case "$(cd -P -- "$d" && pwd)" in
+    "$sroot"/?*)
+      rel=$(cd -P -- "$d" && pwd); rel=${rel#"$sroot"/}
+      reg=$sroot/${rel%%/*}.repo
+      if [ -f "$reg" ] && [ ! -L "$reg" ]; then
+        top=$(head -n 1 -- "$reg")
+        [ -d "$top" ] || die "the checkout of spike worktree ${rel%%/*} ($top) is gone; pass --repo <dir>."
+        printf '%s' "$top"; return 0
+      fi
+      die "$d is in an unknown spike worktree; pass --repo <dir>."
+      ;;
+  esac
   top=$(git -C "$d" rev-parse --show-toplevel 2>/dev/null) \
     || die "$d is not in a git repository; pass --repo <dir>."
   top=$(cd -- "$top" && pwd -P)
-  sroot=$(canon "$(spikes_root)")
-  case $top in
-    "$sroot"/*) main=$(main_checkout "$d"); [ -n "$main" ] && top=$main ;;
-  esac
   printf '%s' "$top"
 }
 
@@ -675,17 +699,36 @@ open_worktree() {
   printf '%s' "$wt"
 }
 
-# wt_git <wt> <git args...>: git in the spike worktree with the gitdir and the
-# common dir recorded at spike new (not the worktree's own .git or commondir
-# files, which an exec can write) and no fsmonitor.
+# wt_git <wt> <git args...>: git in the spike worktree, which the exec shaped
+# (a nested repository's config, .gitattributes filters, config.worktree), so
+# it runs confined like an exec where the host allows it: no network, the
+# filesystem read-only, no Unix sockets, a scrubbed environment, no optional
+# locks; with the gitdir and common dir recorded at spike new and no fsmonitor.
+# wt_git_prepare (in the main shell, before wt_git) probes the layers once,
+# creates the scratch HOME and sets WT_GIT_CONFINED to yes or no.
+WT_GIT_CONFINED=no
+WT_GIT_PRE=()
+wt_git_prepare() {
+  SCRATCH=$(mktemp -d 2>/dev/null || mktemp -d -t opsxspike) || die "could not create a scratch directory."
+  SCRATCH=$(cd -P -- "$SCRATCH" && pwd)
+  sandbox_probe
+  unshare_flags no
+  WT_GIT_PRE=("${UNSHARE[@]+"${UNSHARE[@]}"}")
+  WT_GIT_PRE+=(env -i PATH="${PATH:-/usr/bin:/bin}" HOME="$SCRATCH" TMPDIR="$SCRATCH" LANG="${LANG:-C.UTF-8}" GIT_OPTIONAL_LOCKS=0 OPSX_SPIKE_EXEC=1)
+  WT_GIT_CONFINED=no
+  if [ "$SB_FS" = yes ] && [ "$SB_SOCK" = yes ] && [ "$UNS_NET" = yes ]; then WT_GIT_CONFINED=yes; fi
+}
 wt_git() {
-  local wt=$1 admin common; shift
+  local wt=$1 admin common envv=() sb=(); shift
   admin=$(spike_get gitdir); common=$(spike_get commondir)
-  if [ -n "$admin" ] && [ -n "$common" ]; then
-    GIT_DIR=$admin GIT_COMMON_DIR=$common GIT_WORK_TREE=$wt git -C "$wt" -c core.fsmonitor=false "$@"
-  else
-    git -C "$wt" -c core.fsmonitor=false "$@"
+  if [ -n "$admin" ] && [ -n "$common" ]; then envv=(GIT_DIR="$admin" GIT_COMMON_DIR="$common" GIT_WORK_TREE="$wt"); fi
+  if [ -n "$PY" ]; then
+    sb=("$PY" -I "$HERE/spike-sandbox.py" run)
+    [ "$SB_FS" = yes ] && sb+=(--landlock --dev /dev/null)
+    [ "$SB_SOCK" = yes ] && sb+=(--seccomp)
+    sb+=(--)
   fi
+  ( cd -- "$wt" && exec "${WT_GIT_PRE[@]}" "${envv[@]+"${envv[@]}"}" "${sb[@]+"${sb[@]}"}" git -c core.fsmonitor=false "$@" )
 }
 
 spike_new() {
@@ -718,6 +761,7 @@ spike_new() {
   gitfile=$(cat -- "$wt/.git"); admin=${gitfile#gitdir: }
   common=$(git -C "$ROOT" rev-parse --path-format=absolute --git-common-dir)
   [ "$gitfile" != "$admin" ] && [ -d "$admin" ] && [ -d "$common" ] || die "unexpected .git file in $wt."
+  printf '%s\n' "$ROOT" > "$wt.repo"
   mkdir -p "$PD/spikes/$id"
   : > "$PD/spikes/$id/exec.log"; : > "$PD/spikes/$id/execs.tsv"
   repo_refs > "$PD/spikes/$id/refs.before"
@@ -733,6 +777,12 @@ unshare_flags() {
   UNSHARE=(); UNS_NET=no; UNS_PID=no
   command -v unshare >/dev/null 2>&1 || return 0
   local pid=(--pid --fork --kill-child)
+  # A PID namespace only with spike-sandbox.py as its init: a command running
+  # as PID 1 itself would never see the TERM that timeout sends.
+  if [ -z "$PY" ]; then
+    if [ "$1" = no ] && unshare --user --net true >/dev/null 2>&1; then UNSHARE=(unshare --user --net --); UNS_NET=yes; fi
+    return 0
+  fi
   if [ "$1" = no ] && unshare --user --net "${pid[@]}" true >/dev/null 2>&1; then
     UNSHARE=(unshare --user --net "${pid[@]}" --); UNS_NET=yes; UNS_PID=yes
   elif unshare --user "${pid[@]}" true >/dev/null 2>&1; then
@@ -773,10 +823,10 @@ spike_exec() {
   TMPF=$(mktemp 2>/dev/null || mktemp -t opsxplan) || die "could not create a temp file."
   SCRATCH=$(mktemp -d 2>/dev/null || mktemp -d -t opsxspike) || die "could not create a scratch directory."
   SCRATCH=$(cd -P -- "$SCRATCH" && pwd)
-  unshare_flags "$net"
   sandbox_probe
+  unshare_flags "$net"
   local sb=() w admin common
-  if [ -n "$PY" ] && { [ "$SB_FS" = yes ] || [ "$SB_SOCK" = yes ]; }; then
+  if [ -n "$PY" ]; then
     sb=("$PY" -I "$HERE/spike-sandbox.py" run)
     if [ "$SB_FS" = yes ]; then
       sb+=(--landlock --write "$(cd -P -- "$wt" && pwd)" --write "$SCRATCH")
@@ -787,7 +837,7 @@ spike_exec() {
       for w in "$admin" "$common/objects" "$common/refs" "$common/logs"; do
         [ -n "$w" ] && [ -d "$w" ] && [ ! -L "$w" ] && sb+=(--write "$w")
       done
-      for w in /dev/null /dev/zero /dev/full /dev/tty; do sb+=(--dev "$w"); done
+      for w in /dev/null /dev/zero /dev/full; do sb+=(--dev "$w"); done
     fi
     [ "$SB_SOCK" = yes ] && sb+=(--seccomp)
     sb+=(--)
@@ -840,6 +890,7 @@ repo_refs() {
 remove_worktree() {
   local wt=$1
   if [ -L "$wt" ]; then rm -f -- "$wt"; elif [ -e "$wt" ]; then rm -rf -- "$wt"; fi
+  rm -f -- "$wt.repo"
   git -C "$ROOT" worktree prune >/dev/null 2>&1 || true
 }
 
@@ -857,6 +908,7 @@ spike_done() {
   spike_dir "$plan" "$id"
   local wt entry st path copied=() skipped=() deleted=() size total=0 over=0
   wt=$(open_worktree)
+  wt_git_prepare
   # Added, changed, untracked and git-ignored files (NUL-separated, no rename
   # pairs; -uall lists each file inside an untracked or ignored directory). The
   # worktree starts as a clean checkout, so every ignored file is the spike's.
@@ -882,7 +934,7 @@ spike_done() {
     else
       skipped+=("$path (copy failed)")
     fi
-  done < <(wt_git "$wt" status --porcelain=v1 -z --untracked-files=all --ignored)
+  done < <(wt_git "$wt" status --porcelain=v1 -z --untracked-files=all --ignored --ignore-submodules=all)
   [ "$over" -eq 0 ] || skipped+=("$over more files (over the total cap of $COPY_COUNT_MAX files or $COPY_TOTAL_MAX bytes)")
   # Repository changes the spike made: refs created, changed or deleted, and
   # commits in the worktree. Reported, not undone.
@@ -914,7 +966,8 @@ spike_done() {
     else
       printf 'enforced: no exec\n'
     fi
-    printf 'timeout: %ss\n\n' "$(spike_get timeout)"
+    printf 'timeout: %ss\n' "$(spike_get timeout)"
+    if [ "$WT_GIT_CONFINED" = yes ]; then printf 'done: git status ran confined\n\n'; else printf 'done: git status ran not confined (a layer is missing on this host)\n\n'; fi
     printf '## Execs\n\n'
     if [ -s "$SD/execs.tsv" ]; then
       awk -F'\t' '{ printf "- exec %s: `%s` exit=%s (%s%s)\n", $1, $4, $2, $3, ($5 != "" ? "; " $5 : "") }' "$SD/execs.tsv"

@@ -6,7 +6,10 @@
         each tested by applying it in a child process.
     spike-sandbox.py run [--landlock] [--seccomp] [--write DIR]... [--dev FILE]... -- ARGV...
         applies the requested layers to itself, closes every inherited file
-        descriptor above 2 and execs ARGV. A requested layer that cannot be
+        descriptor above 2 and execs ARGV in a new session (no controlling
+        terminal). As PID 1 of a PID namespace it forks ARGV, forwards TERM,
+        INT, HUP and QUIT to it, and exits with its status, so the kernel kills
+        whatever ARGV left behind. A requested layer that cannot be
         applied stops it with exit 125 before ARGV runs (fail closed).
 
 Layers (Linux only, no privileges, no user namespace needed):
@@ -228,6 +231,12 @@ def run(args):
 
 
 def exec_argv(argv):
+    # A new session: no controlling terminal, so the command cannot write to
+    # or type into the caller's terminal through /dev/tty.
+    try:
+        os.setsid()
+    except OSError:
+        pass
     try:
         os.execvp(argv[0], argv)
     except OSError as e:

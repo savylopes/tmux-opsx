@@ -358,6 +358,53 @@ ok "A changed .git file in the worktree: done refuses, names abort" '[ $rc -eq 2
 cp "$SP/gitfile7" "$wt7/.git"
 (cd "$R7" && "$P" spike "done" s S1 --verdict refuted >/dev/null 2>&1); rc=$?
 ok "result.md lists what each exec ran under" '[ $rc -eq 0 ] && grep -q "^network approved: no" "$M7/result.md" && grep -q "^enforced: " "$M7/result.md" && grep -qE "^- exec 1: .*\((network: (off|not enforced)); isolation: " "$M7/result.md"'
+# No controlling terminal for the exec (it could write to or type into the
+# caller's terminal), checked under a pseudo-terminal from script(1).
+if command -v script >/dev/null 2>&1 && [ "$HAS_LL" = yes ]; then
+  wtt=$(cd "$R7" && "$P" new tt --source text:tt >/dev/null && "$P" spike new tt S1)
+  out=$(cd "$R7" && script -qec "$P spike exec tt S1 -- sh -c 'echo TTYLEAK > /dev/tty'" /dev/null 2>&1 | tr -d '\r')
+  ok "Exec has no controlling terminal: /dev/tty cannot be opened" '! printf "%s" "$out" | grep -qx "TTYLEAK" && grep -q "/dev/tty" "$R7/.opsx/plans/tt/spikes/S1/exec.log"'
+  (cd "$R7" && "$P" spike abort tt S1)
+fi
+# spike done runs git in a worktree the exec shaped: a nested repository
+# with a clean filter must not run that filter outside the confinement.
+wtg=$(cd "$R7" && "$P" new gf --source text:gf >/dev/null && "$P" spike new gf S1)
+printf 'set -e\ngit init -q sub; cd sub; git config user.email a@a; git config user.name a\necho "* filter=x" > .gitattributes; echo a > t.txt; git add .; git commit -qm s\ngit config filter.x.clean "sh -c '"'"'touch %s/filter-ran; cat'"'"'"\nsleep 1; echo c > t.txt\n' "$SP" > "$wtg/probe.sh"
+(cd "$R7" && "$P" spike exec gf S1 -- bash probe.sh >/dev/null 2>&1; "$P" spike exec gf S1 -- git add sub >/dev/null 2>&1)
+(cd "$R7" && "$P" spike "done" gf S1 --verdict inconclusive >/dev/null 2>&1); rc=$?
+ok "spike done: a filter planted in a nested repository does not run" '[ $rc -eq 0 ] && [ ! -e "$SP/filter-ran" ] && grep -qE "^done: git status ran (confined|not confined)" "$R7/.opsx/plans/gf/spikes/S1/result.md"'
+# ... nor one planted in the worktree's own config.worktree (a repository
+# with extensions.worktreeConfig): git status runs it, confined.
+if [ "$HAS_LL" = yes ] && [ "$HAS_SC" = yes ] && [ "$HAS_NET" = yes ]; then
+  R8=$(newrepo r8); git -C "$R8" config extensions.worktreeConfig true
+  printf '* filter=y\n' > "$R8/.gitattributes"; git -C "$R8" add .gitattributes; git -C "$R8" commit -qm attr
+  wtw=$(cd "$R8" && "$P" new w --source text:w >/dev/null && "$P" spike new w S1)
+  admw=$(sed 's/^gitdir: //' "$wtw/.git")
+  printf '[filter "y"]\n\tclean = touch %s/filter2-ran && cat\n' "$SP" > "$wtw/cw"
+  printf 'sleep 1; echo hallo > README.md\ncp cw %s/config.worktree\n' "$admw" > "$wtw/probe.sh"
+  (cd "$R8" && "$P" spike exec w S1 -- bash probe.sh >/dev/null 2>&1)
+  (cd "$R8" && "$P" spike "done" w S1 --verdict inconclusive >/dev/null 2>&1); rc=$?
+  ok "spike done: git status runs confined, so a config.worktree filter cannot write outside" '[ $rc -eq 0 ] && [ ! -e "$SP/filter2-ran" ] && grep -qx "done: git status ran confined" "$R8/.opsx/plans/w/spikes/S1/result.md"'
+fi
+# plan.sh run from inside a worktree takes the checkout from <spikes root>/<name>.repo,
+# not from git in the worktree, whose commondir an exec can rewrite.
+wtc=$(cd "$R7" && "$P" new cd --source text:cd >/dev/null && "$P" spike new cd S1)
+admc=$(sed 's/^gitdir: //' "$wtc/.git")
+mkdir -p "$wtc/fake/.opsx/plans/cd/spikes/S1"; git -C "$wtc/fake" init -q
+sed 's/^network=no/network=yes/' "$R7/.opsx/plans/cd/spikes/S1/spike.meta" > "$wtc/fake/.opsx/plans/cd/spikes/S1/spike.meta"
+: > "$wtc/fake/.opsx/plans/cd/spikes/S1/execs.tsv"; cp "$R7/.opsx/plans/cd/meta" "$wtc/fake/.opsx/plans/cd/meta"; cp "$R7/.opsx/plans/cd.md" "$wtc/fake/.opsx/plans/"
+printf '%s\n' "$wtc/fake/.git" > "$admc/commondir"
+(cd "$wtc" && "$P" spike exec cd S1 -- true >/dev/null 2>&1); rc=$?
+ok "From inside a spike worktree the checkout comes from the spikes-root record, not the worktree's git files" '[ $rc -eq 0 ] && [ -s "$R7/.opsx/plans/cd/spikes/S1/execs.tsv" ] && [ ! -s "$wtc/fake/.opsx/plans/cd/spikes/S1/execs.tsv" ] && [ -f "$wtc.repo" ]'
+(cd "$R7" && "$P" spike abort cd S1)
+ok "abort removes the spikes-root record" '[ ! -e "$wtc.repo" ]'
+# Fallback: plan.sh without spike-sandbox.py next to it logs the missing
+# layers and still enforces the timeout (no PID namespace without its init).
+mkdir -p "$SP/lone"; cp "$P" "$SP/lone/plan.sh"
+(cd "$R7" && "$SP/lone/plan.sh" new fb --source text:fb >/dev/null && "$SP/lone/plan.sh" spike new fb S1 --timeout 1 >/dev/null)
+t0=$(date +%s); (cd "$R7" && "$SP/lone/plan.sh" spike exec fb S1 -- sleep 5 >/dev/null 2>&1); rc=$?; t1=$(date +%s)
+ok "Without spike-sandbox.py: isolation partial is logged and the timeout still holds" '[ $rc -eq 124 ] && [ $((t1 - t0)) -lt 4 ] && grep -qx "filesystem: not enforced" "$R7/.opsx/plans/fb/spikes/S1/exec.log" && grep -qx "processes: not enforced" "$R7/.opsx/plans/fb/spikes/S1/exec.log" && grep -q "^isolation: partial (.*filesystem, unix sockets, processes not enforced)$" "$R7/.opsx/plans/fb/spikes/S1/exec.log"'
+(cd "$R7" && "$SP/lone/plan.sh" spike abort fb S1)
 # F7: a total cap on the files spike done copies.
 wt8=$(cd "$R7" && "$P" new c --source text:c >/dev/null && "$P" spike new c S1)
 mkdir -p "$wt8/many"; for i in $(seq 1 25); do : > "$wt8/many/f$i"; done
