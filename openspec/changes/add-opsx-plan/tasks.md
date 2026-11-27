@@ -1,11 +1,11 @@
 ## 1. plan.sh: plans, names, budget
 
-- [ ] 1.1 Create `skills/opsx-plan/plan.sh` (bash, `set -euo pipefail`, `--help`, `--repo <dir>` defaulting to the git top level) with:
+- [x] 1.1 Create `skills/opsx-plan/plan.sh` (bash, `set -euo pipefail`, `--help`, `--repo <dir>` defaulting to the git top level) with:
   - `new`: name validation `[A-Za-z0-9-]{1,30}` (exit 2), `-2`/`-3` suffixes for another source, refusal naming `--continue` for the same source, `meta` with source, budget, rounds and max-spikes, the nine-heading skeleton `.opsx/plans/<name>.md`, and the `.opsx/plans/` line added to `.gitignore` once;
   - `status`.
 
   Verify with the new `tests/test-plan.sh` cases "New plan", "Unsafe name refused", "Other source gets a suffix", "Same source again" and "Skeleton sections".
-- [ ] 1.2 Add:
+- [x] 1.2 Add:
   - `link` (refuses a run id with no `.opsx/questions/<id>/`);
   - `charge`;
   - `budget`, which recomputes `used` from each linked run's `questions.sh status` (question `subagents=` + `coverage subagents=`), charges and finished spikes;
@@ -15,7 +15,7 @@
   - `continue --budget N` (adds to the budget, prints and clears the not-covered items, exit non-zero for a missing plan).
 
   Verify with test cases that build a real linked run through `questions.sh run new` and `record`: "Used sums linked runs and spikes", "Estimate", "Run over budget is refused", "Not covered listed", "Budget grows", "Missing plan" and "Unknown run refused".
-- [ ] 1.3 Add `answer <plan> <item-id>`:
+- [x] 1.3 Add `answer <plan> <item-id>`:
   - stdin capped at 1 MiB and sanitized like `questions.sh input save`;
   - item id `[A-Za-z0-9-]{1,20}`, exit 2 otherwise;
   - writes `answers/<id>.md` and prints the path.
@@ -24,14 +24,14 @@
 
 ## 2. plan.sh: criteria, conformance, ready gate
 
-- [ ] 2.1 Add:
+- [x] 2.1 Add:
   - `criterion add <plan> G1|C<n> <source>` (text on stdin, exit 2 for other ids);
   - `cover <plan> <crit> <item> covered|partial`;
   - `attack <plan> <crit> weakened|invalidated`;
   - `conformance`, which prints `<crit> covered|partial|missing items=<ids|-> <text>` by the spec rules.
 
   Verify with "Criteria stored", "Bad criterion id", "Matrix from cover records" and "Invalidated criterion".
-- [ ] 2.2 Add:
+- [x] 2.2 Add:
   - `scope <plan> <item> in|out <reason>`, with `out` items listed by `status` under found out of scope;
   - `accept <plan> <crit>` (reason on stdin, saved like `answer` as `answers/<crit>.md`);
   - `ready` (exit 0 only with `G1` present and every criterion covered or accepted, else exit 1 printing each blocking criterion).
@@ -40,7 +40,7 @@
 
 ## 3. Spikes: worktree lifecycle, exec, guard
 
-- [ ] 3.1 Add `spike new <plan> <id> [--network] [--timeout S]`:
+- [x] 3.1 Add `spike new <plan> <id> [--network] [--timeout S]`:
   - default timeout 120, at most 600;
   - `git worktree add --detach` of `HEAD` under `${XDG_STATE_HOME:-~/.local/state}/tmux-opsx/spikes/<project>-<plan>-<id>/`;
   - refused at the plan's `max-spikes`.
@@ -51,33 +51,33 @@
   - runs `git worktree remove --force` and `git worktree prune`.
 
   Add `spike abort`. Verify with "Spike round trip" (branches and log unchanged) and "Spike cap" in a scratch repo with a scratch `XDG_STATE_HOME`.
-- [ ] 3.2 Add `spike exec <plan> <id> -- <argv...>`:
+- [x] 3.2 Add `spike exec <plan> <id> -- <argv...>`:
   - runs the argv without a shell (`cd` into the worktree, `timeout`), appends the command, exit code and output (capped at 64 KiB) to the exec log, and exits with the command's code or 124;
   - without `--network`, probes `unshare --user --net true` once: when it works, runs the command inside it and logs `network: off`; otherwise logs `network: not enforced`.
 
   Verify with "Timeout" and "Network state recorded".
-- [ ] 3.3 Create `skills/opsx-plan/spike-guard.sh` (`PreToolUse` JSON on stdin, modelled on `skills/opsx-pr/monitor-guard.sh`):
+- [x] 3.3 Create `skills/opsx-plan/spike-guard.sh` (`PreToolUse` JSON on stdin, modelled on `skills/opsx-pr/monitor-guard.sh`):
   - allow `Read`/`Glob`/`Grep`;
   - allow `Write`/`Edit` only when `realpath -m` of `file_path` is under the spikes state directory, inside a directory that holds a `.git` file;
   - allow `Bash` only for `<installed plan.sh path> spike exec …`, with none of `;&|` backtick `$<>` or a newline;
   - deny everything else with a reason, and deny unparseable input.
 
   Verify with "Write outside the worktree denied", "Write inside the worktree allowed" and "Other Bash denied" by piping hook JSON into the script.
-- [ ] 3.4 Run `shellcheck skills/opsx-plan/*.sh`. Verify that it is clean.
+- [x] 3.4 Run `shellcheck skills/opsx-plan/*.sh`. Verify that it is clean.
 
 ## 4. ops-spike agent
 
-- [ ] 4.1 Write `agents/opsx-spike.md`:
+- [x] 4.1 Write `agents/opsx-spike.md`:
   - frontmatter: `name: "ops-spike"`, tools `[Read, Glob, Grep, Write, Edit, Bash]`, `model: inherit`, a `PreToolUse` hook on `Write|Edit|Bash` running `$HOME/.claude/skills/opsx-plan/spike-guard.sh`;
   - body: works only in the brief's worktree, shell only via the brief's `plan.sh spike exec`, a pipeline goes in a script file, no commit/push/unnamed install/unapproved network, and the result format `VERDICT: confirmed|refuted|inconclusive` followed by the files and exit codes.
 
   Verify with the "Agent definition" and "Verdict line documented" checks in `tests/test-plan.sh`.
-- [ ] 4.2 Add `claude.spike = sonnet`, `agent.spike = inherit` and `opencode.spike = inherit` to `agents/models.conf`, with a comment that `spike` has no `--<agent>-model` flag, like `pr-monitor`. Verify that `tests/test-agent-models.sh` still passes and that `opsx-window.sh models` output is unchanged for the five run agents.
+- [x] 4.2 Add `claude.spike = sonnet`, `agent.spike = inherit` and `opencode.spike = inherit` to `agents/models.conf`, with a comment that `spike` has no `--<agent>-model` flag, like `pr-monitor`. Verify that `tests/test-agent-models.sh` still passes and that `opsx-window.sh models` output is unchanged for the five run agents.
 
 ## 5. Skill and reference
 
-- [ ] 5.1 Add the `plan` row (kinds `open`, `decision`) to the coverage mode table in `skills/opsx-questions/reference.md`, and name `/opsx-plan` in its opening line as a user of the reference. Verify with "Plan row in the reference", and confirm that `tests/test-questions.sh` still passes.
-- [ ] 5.2 Write `skills/opsx-plan/SKILL.md` (frontmatter `name: opsx-plan`, a description with triggers, `trigger: /opsx-plan`):
+- [x] 5.1 Add the `plan` row (kinds `open`, `decision`) to the coverage mode table in `skills/opsx-questions/reference.md`, and name `/opsx-plan` in its opening line as a user of the reference. Verify with "Plan row in the reference", and confirm that `tests/test-questions.sh` still passes.
+- [x] 5.2 Write `skills/opsx-plan/SKILL.md` (frontmatter `name: opsx-plan`, a description with triggers, `trigger: /opsx-plan`):
   - usage and defaults, and the helper lookup for `plan.sh`, `questions.sh` and `opsx-task.sh` across the six skill roots;
   - the inline rule;
   - the steps in spec order:
@@ -98,7 +98,7 @@
 
 ## 6. Install, uninstall, docs
 
-- [ ] 6.1 `install.sh`:
+- [x] 6.1 `install.sh`:
   - an `install_plan_skill` over `questions_skill_roots` (`SKILL.md`, `plan.sh` and `spike-guard.sh` made executable);
   - `ops-spike` via `install_claude_agent`, with the guard path and the `claude.spike` model, and with the awk guard pattern widened to `(monitor|webfetch|spike)-guard\.sh`;
   - `install_cursor_agent` without readonly;
@@ -108,7 +108,7 @@
   - uninstall removal of the skill folders and the agent files, keeping `.opsx/plans/` and the spikes state.
 
   Verify in a scratch HOME with "Installed for Claude and Cursor", "OpenCode permissions", "Install", "Skip flag" and "Uninstall".
-- [ ] 6.2 Update `README.md`:
+- [x] 6.2 Update `README.md`:
   - an overview tree line for `/opsx-plan` and `ops-spike`;
   - an install table row;
   - `--skip-plan` in the flags list;
@@ -116,7 +116,7 @@
   - the uninstall paragraph naming what is kept.
 
   Verify with "README entries".
-- [ ] 6.3 Run `bash tests/test-plan.sh`, `bash tests/test-questions.sh`, `bash tests/test-agent-models.sh` and `openspec validate add-opsx-plan --strict`. Verify that all of them pass.
+- [x] 6.3 Run `bash tests/test-plan.sh`, `bash tests/test-questions.sh`, `bash tests/test-agent-models.sh` and `openspec validate add-opsx-plan --strict`. Verify that all of them pass.
 
 ## Workflow follow-up
 

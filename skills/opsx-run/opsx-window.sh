@@ -109,7 +109,8 @@
 #                         `agent models` (any when unavailable); OpenCode:
 #                         provider/model, listed by `opencode models` when available.
 #                         --all: on Claude also the Claude-only agents
-#                         (pr-monitor, config only), for install.sh.
+#                         (pr-monitor, config only), and on Claude, Cursor and
+#                         OpenCode the config-only spike, for install.sh.
 #
 # Inside tmux the window goes in the caller's session. Codex (and some
 # sandboxes) strip $TMUX from the child environment; opsx-window.sh recovers
@@ -643,6 +644,9 @@ OPSX_AGENTS="applier eval reviewer security qa"
 # Claude Code only agents: config key only (no --<agent>-model flag, no window
 # memory); `models --all` adds them for claude (install.sh writes their model).
 OPSX_CLAUDE_ONLY_AGENTS="pr-monitor"
+# Config-only agents on every CLI with sub-agent models (no --<agent>-model
+# flag, no window memory): `models --all` adds them (ops-spike of /opsx-plan).
+OPSX_CONFIG_ONLY_AGENTS="spike"
 
 # Shipped defaults: $OPSX_MODELS_CONF > <script dir>/models.conf (installed) >
 # <script dir>/../../agents/models.conf (running from the repo). Empty if none.
@@ -1564,6 +1568,12 @@ cmd_models() {
   done
   if [ "$all" -eq 1 ] && [ "$key" = claude ]; then
     for a in $OPSX_CLAUDE_ONLY_AGENTS; do
+      resolve_agent_model "$key" "$a" "" ""
+      printf '%s %s %s\n' "$a" "$RES_MODEL" "$RES_SOURCE"
+    done
+  fi
+  if [ "$all" -eq 1 ] && models_cli_supported "$key"; then
+    for a in $OPSX_CONFIG_ONLY_AGENTS; do
       resolve_agent_model "$key" "$a" "" ""
       printf '%s %s %s\n' "$a" "$RES_MODEL" "$RES_SOURCE"
     done

@@ -1,0 +1,808 @@
+#!/usr/bin/env bash
+# plan.sh — deterministic parts of /opsx-plan.
+#
+#   plan.sh new <name> --source <source> [--budget N] [--rounds N] [--max-spikes N] [--repo <dir>]
+#   plan.sh open|status|budget|conformance|ready <plan> [--repo <dir>]
+#   plan.sh link <plan> <run-id> | charge <plan> <n> | fits <plan> <n> [--repo <dir>]
+#   plan.sh estimate settle|challenge --questions N [--rounds R]
+#   plan.sh uncovered <plan> <item> <reason> | scope <plan> <item> in|out <reason>
+#   plan.sh answer <plan> <item> | accept <plan> <crit> | criterion add <plan> <crit> <source>   (text on stdin)
+#   plan.sh cover <plan> <crit> <item> covered|partial | attack <plan> <crit> weakened|invalidated
+#   plan.sh continue <plan> [--budget N] [--repo <dir>]
+#   plan.sh spike new|exec|done|abort <plan> <id> ...   (see below)
+#
+# Plans live in the repository's git-ignored .opsx/plans/: the plan file
+# .opsx/plans/<name>.md (written by the skill, skeleton by `new`) and the state
+# directory .opsx/plans/<name>/ (meta, runs, charges, uncovered.tsv,
+# criteria.tsv, cover.tsv, attacks.tsv, scope.tsv, accepted, answers/, spikes/).
+# Names: [A-Za-z0-9-], 1-30 characters. Item, criterion and spike ids:
+# [A-Za-z0-9-], 1-20 characters. --repo <dir> (any checkout of the repository,
+# default: the current one) goes after the subcommand's arguments; plans always
+# live in the main checkout (the top level of git's common directory).
+#
+# new         creates the plan (meta: source, budget, rounds, max_spikes), writes
+#             the skeleton plan file with its nine headings, adds .opsx/plans/ to
+#             .gitignore once and prints the name. A name another source owns
+#             gets -2, -3, ...; the same name with the same source is refused
+#             (use /opsx-plan <name> --continue). Defaults: budget 40, rounds 2,
+#             max-spikes 3. Exit 2 for an unsafe name.
+# open        prints the plan file path; exit 1 when the plan does not exist.
+# status      prints the plan: name, source, file, budget line, linked runs,
+#             spikes, criteria, not-covered items, out-of-scope items, ready.
+# link        links a questions.sh run (.opsx/questions/<run-id>/ must exist).
+# charge      records <n> subagents spent outside a linked run (the plan's own
+#             coverage check).
+# budget      prints budget=<b> used=<u> left=<l>. used = every subagents= of each
+#             linked run's `questions.sh status` (questions and coverage line)
+#             + the charges + the spikes that ran (exec'd or done).
+# estimate    worst case: settle 3*N*R (R defaults to 3), challenge 2*N.
+# fits        exit 0 when <n> <= left, 1 otherwise.
+# uncovered   records an item as not covered, with the reason.
+# continue    adds N (default 40) to the budget, prints the not-covered items
+#             (<item>\t<reason>) and clears them; exit 1 for a missing plan.
+# answer      saves the user's answer (stdin, at most 1 MiB, control characters
+#             stripped) as answers/<item>.md and prints its repo-relative path,
+#             citable with questions.sh cite --.
+# criterion add  stores G1 (the goal) or C<n> (an acceptance criterion); text on
+#             stdin. Exit 2 for any other id.
+# cover       records that <item> satisfies <crit> (covered or partial).
+# attack      records a validated attack on <crit>: weakened caps it at partial,
+#             invalidated makes it missing.
+# conformance prints one line per criterion:
+#             <crit> covered|partial|missing items=<ids|-> <text>
+# scope       marks an item in or out of scope; out items are listed by status
+#             (out-of-scope) and do not feed the proposal.
+# accept      the user accepts <crit> as it is; the reason (stdin) is saved as
+#             answers/<crit>.md.
+# ready       exit 0 when G1 exists and every criterion is covered or accepted;
+#             else exit 1 and print `blocking <crit> <state> <text>` per criterion.
+#
+# spike new <plan> <id> [--network] [--timeout S]
+#             creates a detached worktree of HEAD (no branch) at
+#             ${XDG_STATE_HOME:-~/.local/state}/tmux-opsx/spikes/<project>-<plan>-<id>/
+#             and prints its path. Timeout default 120 s, at most 600. Refused
+#             when the plan already has max-spikes spikes.
+# spike exec <plan> <id> -- <command...>
+#             runs the argv without a shell, in the worktree, under the timeout,
+#             stdin from /dev/null. Without --network it runs inside
+#             `unshare --user --net` when the host allows it (log: network: off),
+#             else as is (log: network: not enforced). Appends the command, the
+#             network state, the output (capped at 64 KiB) and the exit code to
+#             spikes/<id>/exec.log; exits with the command's code, 124 on timeout.
+# spike done <plan> <id> --verdict confirmed|refuted|inconclusive
+#             copies every added or changed file of the worktree (no symlinks,
+#             at most 1 MiB each) to .opsx/plans/<plan>/spikes/<id>/, writes
+#             result.md (verdict, network, each exec and its exit code, the files)
+#             and removes the worktree (git worktree remove --force, prune).
+# spike abort <plan> <id>
+#             removes the worktree without copying anything.
+#
+# Exit status: 0 ok, 1 check failed (fits, ready, open, continue on a missing
+# plan), 2 usage or input error.
+
+# A && B || die is the intended guard idiom here.
+# shellcheck disable=SC2015
+set -euo pipefail
+
+die() { printf 'plan: %s\n' "$*" >&2; exit 2; }
+fail() { printf 'plan: %s\n' "$*" >&2; exit 1; }
+usage() { sed -n '3,13p' "$0" | sed 's/^# \{0,1\}//'; exit "${1:-0}"; }
+help() { awk 'NR>1 && /^#/ { sub(/^# ?/,""); print; next } NR>1 { exit }' "$0"; exit 0; }
+
+NAME_RE='^[A-Za-z0-9-]{1,30}$'
+ITEM_RE='^[A-Za-z0-9-]{1,20}$'
+CRIT_RE='^(G1|C[1-9][0-9]{0,3})$'
+RUN_RE='^[0-9]{8}-[0-9]{6}-[a-z0-9]{4}$'
+TEXT_MAX=1048576
+EXEC_OUT_MAX=65536
+COPY_MAX=1048576
+SECTIONS=("Goal and scope" "Decisions" "Answers" "Spikes" "Conformance" "Found out of scope" "User answers" "Not covered" "Risks and notes for the proposal")
+TMPF=""
+trap 'rm -f "$TMPF" "$TMPF.s" "$TMPF.o"' EXIT
+
+HERE=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)
+QS=${OPSX_QUESTIONS_SH:-$HERE/../opsx-questions/questions.sh}
+
+is_uint() { [[ $1 =~ ^[0-9]+$ ]] && [ "${#1}" -le 9 ]; }
+
+# strip_ctrl: as questions.sh: C0 (except newline), DEL and UTF-8 C1 removed.
+strip_ctrl() {
+  LC_ALL=C tr -d '\000-\011\013-\037\177' \
+    | LC_ALL=C sed -e ':a' -e $'s/\xc2[\x80-\x9f]//g' -e 'ta'
+}
+# One-line field: tabs and newlines become spaces, control characters go.
+one_line() { printf '%s' "$1" | tr '\t\r\n' '   ' | strip_ctrl; }
+
+canon() {
+  if realpath -m / >/dev/null 2>&1; then
+    realpath -m -- "$1"
+  else
+    python3 -I -c 'import os,sys; print(os.path.realpath(sys.argv[1]))' "$1"
+  fi
+}
+
+# The main checkout of the repository that holds <dir> (or the cwd).
+repo_root() {
+  local d=${1:-.} common
+  [ -d "$d" ] || die "$d is not a directory."
+  common=$(git -C "$d" rev-parse --path-format=absolute --git-common-dir 2>/dev/null) \
+    || die "$d is not in a git repository; pass --repo <dir>."
+  case $common in
+    */.git) (cd -- "${common%/.git}" && pwd -P) ;;
+    *) # a bare or unusual layout: fall back to the work tree of <dir>
+       local top
+       top=$(git -C "$d" rev-parse --show-toplevel 2>/dev/null) || die "$d has no work tree."
+       (cd -- "$top" && pwd -P) ;;
+  esac
+}
+
+safe_dir() {
+  if [ -L "$1" ]; then die "$1 is a symlink; refusing to use it."; fi
+  if [ -e "$1" ] && [ ! -d "$1" ]; then die "$1 is not a directory."; fi
+}
+
+ensure_gitignore() {
+  local gi=$1/.gitignore
+  if [ -L "$gi" ]; then die "$gi is a symlink; refusing to edit it."; fi
+  if [ -f "$gi" ] && grep -qxE '[[:space:]]*/?\.opsx(/plans)?/?[[:space:]]*' "$gi"; then
+    return 0
+  fi
+  if [ -s "$gi" ] && [ -n "$(tail -c1 "$gi")" ]; then printf '\n' >> "$gi"; fi
+  printf '.opsx/plans/\n' >> "$gi"
+}
+
+meta_get() { awk -F= -v k="$2" '$1 == k { sub(/^[^=]*=/, ""); print; exit }' "$1/meta"; }
+meta_set() {
+  local f=$1/meta k=$2 v=$3
+  awk -F= -v k="$k" -v v="$v" 'BEGIN{d=0} $1 == k { print k "=" v; d=1; next } { print } END { if (!d) print k "=" v }' \
+    "$f" > "$f.tmp" && mv "$f.tmp" "$f"
+}
+
+# Global option parsing: --repo <dir> anywhere; the rest stays in ARGS.
+REPO_OPT=""
+ARGS=()
+split_args() {
+  ARGS=()
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --repo) [ $# -ge 2 ] || die "--repo needs a directory."; REPO_OPT=$2; shift 2 ;;
+      --) ARGS+=("$@"); return 0 ;;
+      *) ARGS+=("$1"); shift ;;
+    esac
+  done
+}
+
+ROOT=""
+root() { [ -n "$ROOT" ] || ROOT=$(repo_root "${REPO_OPT:-.}"); }
+
+# plan_dir <name>: the existing plan's state directory (exit 1 when missing).
+PD=""
+plan_dir() {
+  local n=$1
+  [[ $n =~ $NAME_RE ]] || die "invalid plan name '$n' (use [A-Za-z0-9-], 1-30 characters)."
+  root
+  safe_dir "$ROOT/.opsx"; safe_dir "$ROOT/.opsx/plans"; safe_dir "$ROOT/.opsx/plans/$n"
+  [ -f "$ROOT/.opsx/plans/$n/meta" ] || fail "no plan '$n' in $ROOT/.opsx/plans/."
+  PD=$ROOT/.opsx/plans/$n
+}
+
+check_item() { [[ $1 =~ $ITEM_RE ]] || die "invalid item id '$1' (use [A-Za-z0-9-], 1-20 characters)."; }
+check_crit() { [[ $1 =~ $CRIT_RE ]] || die "invalid criterion id '$1' (use G1 or C1, C2, ...)."; }
+
+# read_stdin_text: stdin (at most 1 MiB), sanitized, into $TMPF; dies when empty.
+read_stdin_text() {
+  TMPF=$(mktemp 2>/dev/null || mktemp -t opsxplan) || die "could not create a temp file."
+  head -c $((TEXT_MAX + 1)) > "$TMPF"
+  [ "$(wc -c < "$TMPF")" -le "$TEXT_MAX" ] || die "more than $TEXT_MAX bytes on stdin."
+  tr '\t\r' '  ' < "$TMPF" | strip_ctrl > "$TMPF.s" && mv "$TMPF.s" "$TMPF"
+  [ -n "$(tr -d ' \n' < "$TMPF")" ] || die "no text on stdin."
+}
+
+# ---------------------------------------------------------------------------
+# new / open / status
+
+skeleton() {
+  local name=$1 source=$2 s
+  printf '# Plan: %s\n\n' "$name"
+  printf 'source: %s\n' "$source"
+  printf 'runs: -\n'
+  printf 'budget: (run plan.sh budget %s)\n' "$name"
+  for s in "${SECTIONS[@]}"; do
+    printf '\n## %s\n\n' "$s"
+  done
+}
+
+cmd_new() {
+  split_args "$@"; set -- "${ARGS[@]+"${ARGS[@]}"}"
+  local name="" source="" budget=40 rounds=2 maxs=3
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --source) [ $# -ge 2 ] || die "--source needs a value."; source=$2; shift 2 ;;
+      --budget) [ $# -ge 2 ] || die "--budget needs a number."; budget=$2; shift 2 ;;
+      --rounds) [ $# -ge 2 ] || die "--rounds needs a number."; rounds=$2; shift 2 ;;
+      --max-spikes) [ $# -ge 2 ] || die "--max-spikes needs a number."; maxs=$2; shift 2 ;;
+      -h|--help) help ;;
+      -*) die "new: unknown option $1" ;;
+      *) [ -z "$name" ] || die "new: one name only."; name=$1; shift ;;
+    esac
+  done
+  [[ $name =~ $NAME_RE ]] || die "invalid plan name '$name' (use [A-Za-z0-9-], 1-30 characters)."
+  source=$(one_line "$source")
+  [ -n "$source" ] || die "new: --source is required (ticket:<KEY>, change:<name>, file:<path>, text:<...>, conversation)."
+  [ "${#source}" -le 300 ] || source=${source:0:300}
+  is_uint "$budget" && [ "$budget" -ge 1 ] || die "--budget must be a positive number."
+  is_uint "$rounds" && [ "$rounds" -le 10 ] || die "--rounds must be 0-10."
+  is_uint "$maxs" && [ "$maxs" -le 20 ] || die "--max-spikes must be 0-20."
+  root
+  safe_dir "$ROOT/.opsx"; safe_dir "$ROOT/.opsx/plans"
+  local base=$ROOT/.opsx/plans cand=$name n=1 have
+  while :; do
+    safe_dir "$base/$cand"
+    if [ -f "$base/$cand/meta" ]; then
+      have=$(meta_get "$base/$cand" source)
+      if [ "$have" = "$source" ]; then
+        fail "plan '$cand' already exists for source $source; resume it with /opsx-plan $cand --continue."
+      fi
+    elif [ ! -e "$base/$cand" ] && [ ! -e "$base/$cand.md" ]; then
+      break
+    fi
+    n=$((n + 1))
+    cand=$name-$n
+    [[ $cand =~ $NAME_RE ]] || die "no free name for '$name' within 30 characters; pass a shorter name."
+  done
+  mkdir -p "$base/$cand/answers" "$base/$cand/spikes" || die "cannot create $base/$cand"
+  : > "$base/$cand/runs"; : > "$base/$cand/charges"; : > "$base/$cand/uncovered.tsv"
+  : > "$base/$cand/criteria.tsv"; : > "$base/$cand/cover.tsv"; : > "$base/$cand/attacks.tsv"
+  : > "$base/$cand/scope.tsv"; : > "$base/$cand/accepted"
+  skeleton "$cand" "$source" > "$base/$cand.md"
+  { printf 'source=%s\nbudget=%s\nrounds=%s\nmax_spikes=%s\ncreated=%s\n' \
+      "$source" "$budget" "$rounds" "$maxs" "$(date -u +%Y-%m-%dT%H:%M:%SZ)"; } > "$base/$cand/meta.tmp" \
+    && mv "$base/$cand/meta.tmp" "$base/$cand/meta" || die "cannot write $base/$cand/meta"
+  ensure_gitignore "$ROOT"
+  printf '%s\n' "$cand"
+}
+
+cmd_open() {
+  split_args "$@"; set -- "${ARGS[@]+"${ARGS[@]}"}"
+  [ $# -eq 1 ] || die "usage: plan.sh open <plan>"
+  plan_dir "$1"
+  printf '%s\n' "$ROOT/.opsx/plans/$1.md"
+}
+
+# spike_ran <spike dir>: true when the spike exec'd or finished.
+spike_ran() {
+  [ -s "$1/execs.tsv" ] && return 0
+  [ "$(awk -F= '$1=="state"{print $2}' "$1/spike.meta" 2>/dev/null)" = "done" ]
+}
+
+# compute_budget: sets B_BUDGET B_USED B_LEFT for $PD.
+B_BUDGET=0; B_USED=0; B_LEFT=0
+compute_budget() {
+  local used=0 run out n s d
+  B_BUDGET=$(meta_get "$PD" budget)
+  while IFS= read -r run; do
+    [ -n "$run" ] || continue
+    [ -x "$QS" ] || [ -f "$QS" ] || die "questions.sh not found ($QS); install /opsx-answer, /opsx-challenge, /opsx-settle."
+    out=$(bash "$QS" status "$run" --repo "$ROOT") || die "questions.sh status $run failed."
+    n=$(printf '%s\n' "$out" | awk '{ for (i = 1; i <= NF; i++) if ($i ~ /^subagents=[0-9]+$/) { sub(/^subagents=/, "", $i); t += $i } } END { print t + 0 }')
+    used=$((used + n))
+  done < "$PD/runs"
+  while IFS= read -r s; do
+    [ -n "$s" ] && is_uint "$s" && used=$((used + s))
+  done < "$PD/charges"
+  for d in "$PD"/spikes/*/; do
+    [ -d "$d" ] && [ -f "$d/spike.meta" ] || continue
+    if spike_ran "${d%/}"; then used=$((used + 1)); fi
+  done
+  B_USED=$used
+  B_LEFT=$((B_BUDGET - used))
+  [ "$B_LEFT" -ge 0 ] || B_LEFT=0
+}
+
+cmd_budget() {
+  split_args "$@"; set -- "${ARGS[@]+"${ARGS[@]}"}"
+  [ $# -eq 1 ] || die "usage: plan.sh budget <plan>"
+  plan_dir "$1"
+  compute_budget
+  printf 'budget=%s used=%s left=%s\n' "$B_BUDGET" "$B_USED" "$B_LEFT"
+}
+
+# conformance_lines: one line per criterion, in the order they were added.
+# Prints <crit>\t<state>\t<items>\t<text>.
+conformance_lines() {
+  awk -F'\t' '
+    FILENAME == ARGV[1] { if ($1 != "" && !($1 in txt)) { n++; ord[n] = $1 }; txt[$1] = $3; next }
+    FILENAME == ARGV[2] {
+      if (!($1 in txt)) next
+      if (!index("," items[$1] ",", "," $2 ",")) items[$1] = items[$1] (items[$1] == "" ? "" : ",") $2
+      # the last record for a (crit, item) pair wins
+      st[$1 SUBSEP $2] = $3
+      next
+    }
+    FILENAME == ARGV[3] { if ($2 == "invalidated") inv[$1] = 1; else if ($2 == "weakened") wk[$1] = 1; next }
+    END {
+      for (i = 1; i <= n; i++) {
+        c = ord[i]; state = "missing"; m = split(items[c], it, ",")
+        for (j = 1; j <= m; j++) {
+          v = st[c SUBSEP it[j]]
+          if (v == "covered") state = "covered"
+          else if (v == "partial" && state != "covered") state = "partial"
+        }
+        if (inv[c]) state = "missing"
+        else if (wk[c] && state == "covered") state = "partial"
+        printf "%s\t%s\t%s\t%s\n", c, state, (items[c] == "" ? "-" : items[c]), txt[c]
+      }
+    }
+  ' "$PD/criteria.tsv" "$PD/cover.tsv" "$PD/attacks.tsv"
+}
+
+is_accepted() { grep -qxF "$1" "$PD/accepted"; }
+
+cmd_status() {
+  split_args "$@"; set -- "${ARGS[@]+"${ARGS[@]}"}"
+  [ $# -eq 1 ] || die "usage: plan.sh status <plan>"
+  plan_dir "$1"
+  compute_budget
+  local name=$1 run d id st verdict c state items text
+  printf 'plan %s\n' "$name"
+  printf 'source %s\n' "$(meta_get "$PD" source)"
+  printf 'file .opsx/plans/%s.md\n' "$name"
+  printf 'budget=%s used=%s left=%s\n' "$B_BUDGET" "$B_USED" "$B_LEFT"
+  printf 'rounds=%s max-spikes=%s\n' "$(meta_get "$PD" rounds)" "$(meta_get "$PD" max_spikes)"
+  while IFS= read -r run; do [ -n "$run" ] && printf 'run %s\n' "$run"; done < "$PD/runs"
+  for d in "$PD"/spikes/*/; do
+    [ -d "$d" ] && [ -f "$d/spike.meta" ] || continue
+    id=$(basename -- "$d")
+    st=$(awk -F= '$1=="state"{print $2}' "$d/spike.meta")
+    verdict=$(awk -F= '$1=="verdict"{print $2}' "$d/spike.meta")
+    printf 'spike %s %s verdict=%s\n' "$id" "${st:-open}" "${verdict:--}"
+  done
+  while IFS=$'\t' read -r c state items text; do
+    if is_accepted "$c"; then state="$state accepted"; fi
+    printf 'criterion %s %s items=%s %s\n' "$c" "$state" "$items" "$text"
+  done < <(conformance_lines)
+  awk -F'\t' '$1 != "" { r[$1] = $2; if (!($1 in seen)) { seen[$1] = 1; o[++n] = $1 } } END { for (i = 1; i <= n; i++) printf "not-covered %s %s\n", o[i], r[o[i]] }' "$PD/uncovered.tsv"
+  awk -F'\t' '$1 != "" { s[$1] = $2; r[$1] = $3; if (!($1 in seen)) { seen[$1] = 1; o[++n] = $1 } } END { for (i = 1; i <= n; i++) if (s[o[i]] == "out") printf "out-of-scope %s %s\n", o[i], r[o[i]] }' "$PD/scope.tsv"
+  if ready_check >/dev/null; then printf 'ready yes\n'; else printf 'ready no\n'; fi
+}
+
+# ---------------------------------------------------------------------------
+# runs and budget
+
+cmd_link() {
+  split_args "$@"; set -- "${ARGS[@]+"${ARGS[@]}"}"
+  [ $# -eq 2 ] || die "usage: plan.sh link <plan> <run-id>"
+  local run=$2
+  [[ $run =~ $RUN_RE ]] || die "invalid run id '$run'."
+  plan_dir "$1"
+  safe_dir "$ROOT/.opsx/questions"; safe_dir "$ROOT/.opsx/questions/$run"
+  [ -f "$ROOT/.opsx/questions/$run/meta" ] || die "no run '$run' in $ROOT/.opsx/questions/."
+  grep -qxF "$run" "$PD/runs" || printf '%s\n' "$run" >> "$PD/runs"
+}
+
+cmd_charge() {
+  split_args "$@"; set -- "${ARGS[@]+"${ARGS[@]}"}"
+  [ $# -eq 2 ] || die "usage: plan.sh charge <plan> <n>"
+  is_uint "$2" && [ "$2" -le 10000 ] || die "charge: <n> must be a number (0-10000)."
+  plan_dir "$1"
+  printf '%s\n' "$2" >> "$PD/charges"
+}
+
+cmd_estimate() {
+  local mode=${1:-} n="" r=3
+  [ $# -gt 0 ] && shift
+  case "$mode" in settle|challenge) ;; -h|--help) help ;; *) die "usage: plan.sh estimate settle|challenge --questions N [--rounds R]" ;; esac
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --questions) [ $# -ge 2 ] || die "--questions needs a number."; n=$2; shift 2 ;;
+      --rounds) [ $# -ge 2 ] || die "--rounds needs a number."; r=$2; shift 2 ;;
+      *) die "estimate: unknown argument $1" ;;
+    esac
+  done
+  is_uint "$n" && [ "$n" -ge 1 ] || die "--questions must be a positive number."
+  is_uint "$r" && [ "$r" -ge 1 ] && [ "$r" -le 20 ] || die "--rounds must be 1-20."
+  if [ "$mode" = settle ]; then printf '%s\n' $((3 * n * r)); else printf '%s\n' $((2 * n)); fi
+}
+
+cmd_fits() {
+  split_args "$@"; set -- "${ARGS[@]+"${ARGS[@]}"}"
+  [ $# -eq 2 ] || die "usage: plan.sh fits <plan> <n>"
+  is_uint "$2" || die "fits: <n> must be a number."
+  plan_dir "$1"
+  compute_budget
+  if [ "$2" -le "$B_LEFT" ]; then exit 0; fi
+  printf 'plan: needs %s, left %s\n' "$2" "$B_LEFT" >&2
+  exit 1
+}
+
+cmd_uncovered() {
+  split_args "$@"; set -- "${ARGS[@]+"${ARGS[@]}"}"
+  [ $# -eq 3 ] || die "usage: plan.sh uncovered <plan> <item> <reason>"
+  check_item "$2"
+  local reason
+  reason=$(one_line "$3"); [ -n "$reason" ] || die "uncovered: a reason is required."
+  plan_dir "$1"
+  printf '%s\t%s\n' "$2" "${reason:0:500}" >> "$PD/uncovered.tsv"
+}
+
+cmd_continue() {
+  split_args "$@"; set -- "${ARGS[@]+"${ARGS[@]}"}"
+  local name="" add=40
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --budget) [ $# -ge 2 ] || die "--budget needs a number."; add=$2; shift 2 ;;
+      -*) die "continue: unknown option $1" ;;
+      *) [ -z "$name" ] || die "continue: one plan only."; name=$1; shift ;;
+    esac
+  done
+  [ -n "$name" ] || die "usage: plan.sh continue <plan> [--budget N]"
+  is_uint "$add" && [ "$add" -ge 1 ] || die "--budget must be a positive number."
+  plan_dir "$name"
+  local b
+  b=$(meta_get "$PD" budget)
+  meta_set "$PD" budget $((b + add))
+  awk -F'\t' '$1 != "" { r[$1] = $2; if (!($1 in seen)) { seen[$1] = 1; o[++n] = $1 } } END { for (i = 1; i <= n; i++) printf "%s\t%s\n", o[i], r[o[i]] }' "$PD/uncovered.tsv"
+  : > "$PD/uncovered.tsv"
+}
+
+# ---------------------------------------------------------------------------
+# answers, criteria, conformance, scope, ready
+
+# save_answer <id>: stdin to answers/<id>.md; prints the repo-relative path.
+save_answer() {
+  local id=$1
+  read_stdin_text
+  safe_dir "$PD/answers"
+  mkdir -p "$PD/answers"
+  [ ! -L "$PD/answers/$id.md" ] || die "$PD/answers/$id.md is a symlink."
+  cp "$TMPF" "$PD/answers/$id.md"
+  printf '%s\n' "${PD#"$ROOT"/}/answers/$id.md"
+}
+
+cmd_answer() {
+  split_args "$@"; set -- "${ARGS[@]+"${ARGS[@]}"}"
+  [ $# -eq 2 ] || die "usage: plan.sh answer <plan> <item>   (answer on stdin)"
+  check_item "$2"
+  plan_dir "$1"
+  save_answer "$2"
+}
+
+cmd_criterion() {
+  [ "${1:-}" = add ] || die "usage: plan.sh criterion add <plan> G1|C<n> <source>   (text on stdin)"
+  shift
+  split_args "$@"; set -- "${ARGS[@]+"${ARGS[@]}"}"
+  [ $# -eq 3 ] || die "usage: plan.sh criterion add <plan> G1|C<n> <source>   (text on stdin)"
+  check_crit "$2"
+  local src text
+  src=$(one_line "$3"); [ -n "$src" ] || die "criterion add: a source is required."
+  plan_dir "$1"
+  read_stdin_text
+  text=$(tr '\n' ' ' < "$TMPF" | tr -s ' ' | sed -E 's/^ //; s/ $//')
+  [ "${#text}" -le 2000 ] || text=${text:0:2000}
+  # A criterion added again replaces its text (the order stays).
+  awk -F'\t' -v c="$2" -v s="${src:0:200}" -v t="$text" 'BEGIN{OFS="\t"} $1 == c { print c, s, t; d = 1; next } { print } END { if (!d) print c, s, t }' \
+    "$PD/criteria.tsv" > "$PD/criteria.tsv.tmp" && mv "$PD/criteria.tsv.tmp" "$PD/criteria.tsv"
+}
+
+have_crit() { awk -F'\t' -v c="$1" '$1 == c { f = 1 } END { exit !f }' "$PD/criteria.tsv"; }
+
+cmd_cover() {
+  split_args "$@"; set -- "${ARGS[@]+"${ARGS[@]}"}"
+  [ $# -eq 4 ] || die "usage: plan.sh cover <plan> <crit> <item> covered|partial"
+  check_crit "$2"; check_item "$3"
+  case "$4" in covered|partial) ;; *) die "cover: state must be covered or partial." ;; esac
+  plan_dir "$1"
+  have_crit "$2" || die "no criterion $2 in plan $1 (plan.sh criterion add first)."
+  printf '%s\t%s\t%s\n' "$2" "$3" "$4" >> "$PD/cover.tsv"
+}
+
+cmd_attack() {
+  split_args "$@"; set -- "${ARGS[@]+"${ARGS[@]}"}"
+  [ $# -eq 3 ] || die "usage: plan.sh attack <plan> <crit> weakened|invalidated"
+  check_crit "$2"
+  case "$3" in weakened|invalidated) ;; *) die "attack: verdict must be weakened or invalidated." ;; esac
+  plan_dir "$1"
+  have_crit "$2" || die "no criterion $2 in plan $1."
+  printf '%s\t%s\n' "$2" "$3" >> "$PD/attacks.tsv"
+}
+
+cmd_conformance() {
+  split_args "$@"; set -- "${ARGS[@]+"${ARGS[@]}"}"
+  [ $# -eq 1 ] || die "usage: plan.sh conformance <plan>"
+  plan_dir "$1"
+  local c state items text
+  while IFS=$'\t' read -r c state items text; do
+    printf '%s %s items=%s %s\n' "$c" "$state" "$items" "$text"
+  done < <(conformance_lines)
+}
+
+cmd_scope() {
+  split_args "$@"; set -- "${ARGS[@]+"${ARGS[@]}"}"
+  [ $# -eq 4 ] || die "usage: plan.sh scope <plan> <item> in|out <reason>"
+  check_item "$2"
+  case "$3" in in|out) ;; *) die "scope: must be in or out." ;; esac
+  local reason
+  reason=$(one_line "$4"); [ -n "$reason" ] || die "scope: a reason is required."
+  plan_dir "$1"
+  printf '%s\t%s\t%s\n' "$2" "$3" "${reason:0:500}" >> "$PD/scope.tsv"
+}
+
+cmd_accept() {
+  split_args "$@"; set -- "${ARGS[@]+"${ARGS[@]}"}"
+  [ $# -eq 2 ] || die "usage: plan.sh accept <plan> <crit>   (the user's reason on stdin)"
+  check_crit "$2"
+  plan_dir "$1"
+  have_crit "$2" || die "no criterion $2 in plan $1."
+  save_answer "$2"
+  grep -qxF "$2" "$PD/accepted" || printf '%s\n' "$2" >> "$PD/accepted"
+}
+
+# ready_check: prints the blocking criteria; returns 0 when ready.
+ready_check() {
+  local c state items text bad=0
+  if ! have_crit G1; then printf 'blocking G1 missing (no goal recorded)\n'; bad=1; fi
+  while IFS=$'\t' read -r c state items text; do
+    [ "$state" = covered ] && continue
+    is_accepted "$c" && continue
+    printf 'blocking %s %s %s\n' "$c" "$state" "$text"
+    bad=1
+  done < <(conformance_lines)
+  return "$bad"
+}
+
+cmd_ready() {
+  split_args "$@"; set -- "${ARGS[@]+"${ARGS[@]}"}"
+  [ $# -eq 1 ] || die "usage: plan.sh ready <plan>"
+  plan_dir "$1"
+  if ready_check; then printf 'ready\n'; exit 0; fi
+  exit 1
+}
+
+# ---------------------------------------------------------------------------
+# spikes
+
+spikes_root() { printf '%s/tmux-opsx/spikes' "${XDG_STATE_HOME:-$HOME/.local/state}"; }
+
+project_name() {
+  local p
+  p=$(basename -- "$ROOT")
+  p=$(printf '%s' "$p" | LC_ALL=C tr -c 'A-Za-z0-9._-' '_')
+  printf '%s' "${p:0:40}"
+}
+
+# spike_dir <plan> <id>: sets PD and SD (existing spike).
+SD=""
+spike_dir() {
+  check_item "$2"
+  plan_dir "$1"
+  safe_dir "$PD/spikes"; safe_dir "$PD/spikes/$2"
+  [ -f "$PD/spikes/$2/spike.meta" ] || die "no spike '$2' in plan $1."
+  SD=$PD/spikes/$2
+}
+spike_get() { awk -F= -v k="$1" '$1 == k { sub(/^[^=]*=/, ""); print; exit }' "$SD/spike.meta"; }
+spike_set() {
+  awk -F= -v k="$1" -v v="$2" 'BEGIN{d=0} $1 == k { print k "=" v; d=1; next } { print } END { if (!d) print k "=" v }' \
+    "$SD/spike.meta" > "$SD/spike.meta.tmp" && mv "$SD/spike.meta.tmp" "$SD/spike.meta"
+}
+
+# open_worktree: the spike's worktree, checked to be open and under the spikes root.
+open_worktree() {
+  local wt sroot
+  [ "$(spike_get state)" = open ] || die "spike $(basename -- "$SD") is $(spike_get state), not open."
+  wt=$(spike_get worktree)
+  sroot=$(canon "$(spikes_root)")
+  case "$(canon "$wt")" in "$sroot"/*) ;; *) die "spike worktree $wt is not under $sroot." ;; esac
+  [ -d "$wt" ] && [ -f "$wt/.git" ] || die "spike worktree $wt is missing."
+  printf '%s' "$wt"
+}
+
+spike_new() {
+  local plan="" id="" net=no to=120
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --network) net=yes; shift ;;
+      --timeout) [ $# -ge 2 ] || die "--timeout needs seconds."; to=$2; shift 2 ;;
+      -*) die "spike new: unknown option $1" ;;
+      *) if [ -z "$plan" ]; then plan=$1; elif [ -z "$id" ]; then id=$1; else die "spike new: too many arguments."; fi; shift ;;
+    esac
+  done
+  [ -n "$plan" ] && [ -n "$id" ] || die "usage: plan.sh spike new <plan> <id> [--network] [--timeout S]"
+  check_item "$id"
+  is_uint "$to" && [ "$to" -ge 1 ] && [ "$to" -le 600 ] || die "--timeout must be 1-600 seconds."
+  plan_dir "$plan"
+  safe_dir "$PD/spikes"
+  [ ! -e "$PD/spikes/$id" ] || die "spike $id already exists in plan $plan."
+  local max count=0 d sroot wt
+  max=$(meta_get "$PD" max_spikes)
+  for d in "$PD"/spikes/*/; do [ -f "$d/spike.meta" ] && count=$((count + 1)); done
+  [ "$count" -lt "${max:-0}" ] || fail "plan $plan already has $count of its $max spikes (--max-spikes)."
+  sroot=$(spikes_root)
+  mkdir -p "$sroot" || die "cannot create $sroot"
+  wt=$sroot/$(project_name)-$plan-$id
+  [ ! -e "$wt" ] || die "$wt already exists; remove it or pick another spike id."
+  git -C "$ROOT" rev-parse --verify -q HEAD >/dev/null || die "the repository has no commit to branch a spike from."
+  git -C "$ROOT" worktree add --detach -q "$wt" HEAD >/dev/null 2>&1 || die "git worktree add failed for $wt."
+  mkdir -p "$PD/spikes/$id"
+  : > "$PD/spikes/$id/exec.log"; : > "$PD/spikes/$id/execs.tsv"
+  printf 'state=open\nworktree=%s\nnetwork=%s\ntimeout=%s\ncreated=%s\nhead=%s\n' \
+    "$wt" "$net" "$to" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$(git -C "$ROOT" rev-parse HEAD)" > "$PD/spikes/$id/spike.meta"
+  printf '%s\n' "$wt"
+}
+
+NET_PROBE=""
+can_unshare() {
+  if [ -z "$NET_PROBE" ]; then
+    if command -v unshare >/dev/null 2>&1 && unshare --user --net true >/dev/null 2>&1; then NET_PROBE=yes; else NET_PROBE=no; fi
+  fi
+  [ "$NET_PROBE" = yes ]
+}
+
+spike_exec() {
+  [ $# -ge 2 ] || die "usage: plan.sh spike exec <plan> <id> -- <command...>"
+  local plan=$1 id=$2
+  shift 2
+  [ "${1:-}" = -- ] || die "spike exec: put -- before the command."
+  shift
+  [ $# -ge 1 ] || die "spike exec: no command after --."
+  spike_dir "$plan" "$id"
+  local wt to net netlog cmdq rc=0 n start elapsed
+  wt=$(open_worktree)
+  to=$(spike_get timeout); net=$(spike_get network)
+  cmdq=$(printf '%q ' "$@"); cmdq=${cmdq% }
+  TMPF=$(mktemp 2>/dev/null || mktemp -t opsxplan) || die "could not create a temp file."
+  local pre=()
+  if [ "$net" = yes ]; then
+    netlog="network: on (approved)"
+  elif can_unshare; then
+    netlog="network: off"; pre=(unshare --user --net --)
+  else
+    netlog="network: not enforced"
+  fi
+  start=$(date +%s)
+  ( cd -- "$wt" && exec timeout -k 5 "$to" "${pre[@]+"${pre[@]}"}" "$@" ) </dev/null >"$TMPF" 2>&1 || rc=$?
+  elapsed=$(( $(date +%s) - start ))
+  # timeout exits 124, or 137 when the command ignored TERM and was killed.
+  if [ "$rc" -eq 137 ] && [ "$elapsed" -ge "$to" ]; then rc=124; fi
+  n=$(( $(wc -l < "$SD/execs.tsv") + 1 ))
+  {
+    printf '=== exec %s %s\n' "$n" "$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+    printf 'command: %s\n' "$(one_line "$cmdq")"
+    printf '%s\n' "$netlog"
+    printf 'timeout: %ss\n' "$to"
+    printf -- '--- output\n'
+    head -c "$EXEC_OUT_MAX" "$TMPF" | strip_ctrl
+    [ "$(wc -c < "$TMPF")" -le "$EXEC_OUT_MAX" ] || printf '\n[output truncated at %s bytes]' "$EXEC_OUT_MAX"
+    printf '\n--- end output\n'
+    if [ "$rc" -eq 124 ]; then printf 'timed out after %ss\n' "$to"; fi
+    printf 'exit: %s\n' "$rc"
+  } >> "$SD/exec.log"
+  printf '%s\t%s\t%s\t%s\n' "$n" "$rc" "$netlog" "$(one_line "$cmdq")" >> "$SD/execs.tsv"
+  head -c "$EXEC_OUT_MAX" "$TMPF" | strip_ctrl || true
+  exit "$rc"
+}
+
+remove_worktree() {
+  local wt=$1
+  git -C "$ROOT" worktree remove --force "$wt" >/dev/null 2>&1 || true
+  # A worktree git no longer knows is removed by path (it is under the spikes root).
+  if [ -e "$wt" ] && [ -f "$wt/.git" ]; then rm -rf -- "$wt"; fi
+  git -C "$ROOT" worktree prune >/dev/null 2>&1 || true
+}
+
+spike_done() {
+  local plan="" id="" verdict=""
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --verdict) [ $# -ge 2 ] || die "--verdict needs a value."; verdict=$2; shift 2 ;;
+      -*) die "spike done: unknown option $1" ;;
+      *) if [ -z "$plan" ]; then plan=$1; elif [ -z "$id" ]; then id=$1; else die "spike done: too many arguments."; fi; shift ;;
+    esac
+  done
+  [ -n "$plan" ] && [ -n "$id" ] || die "usage: plan.sh spike done <plan> <id> --verdict confirmed|refuted|inconclusive"
+  case "$verdict" in confirmed|refuted|inconclusive) ;; *) die "--verdict must be confirmed, refuted or inconclusive." ;; esac
+  spike_dir "$plan" "$id"
+  local wt entry st path copied=() skipped=() deleted=() size
+  wt=$(open_worktree)
+  # Added, changed and untracked files (NUL-separated, no rename pairs).
+  while IFS= read -r -d '' entry; do
+    st=${entry:0:2}; path=${entry:3}
+    case "$st" in
+      R*|C*) IFS= read -r -d '' _ || true ;;   # the original path of a rename follows
+    esac
+    case "$st" in
+      *D*) deleted+=("$path"); continue ;;
+    esac
+    case "/$path/" in */../*|*/./*|*/.git/*) skipped+=("$path (unsafe path)"); continue ;; esac
+    case "$path" in result.md|exec.log|execs.tsv|spike.meta) skipped+=("$path (reserved name)"); continue ;; esac
+    if [ -L "$wt/$path" ]; then skipped+=("$path (symlink)"); continue; fi
+    [ -f "$wt/$path" ] || { skipped+=("$path (not a regular file)"); continue; }
+    size=$(wc -c < "$wt/$path")
+    if [ "$size" -gt "$COPY_MAX" ]; then skipped+=("$path (over $COPY_MAX bytes)"); continue; fi
+    mkdir -p "$SD/$(dirname -- "$path")"
+    cp -P -- "$wt/$path" "$SD/$path"
+    copied+=("$path")
+  done < <(git -C "$wt" status --porcelain=v1 -z --untracked-files=all)
+  local f
+  {
+    printf '# Spike %s\n\n' "$id"
+    printf 'verdict: %s\n' "$verdict"
+    printf 'plan: %s\n' "$plan"
+    printf 'head: %s\n' "$(spike_get head)"
+    printf 'network: %s\n' "$(spike_get network)"
+    printf 'timeout: %ss\n\n' "$(spike_get timeout)"
+    printf '## Execs\n\n'
+    if [ -s "$SD/execs.tsv" ]; then
+      awk -F'\t' '{ printf "- exec %s: `%s` exit=%s (%s)\n", $1, $4, $2, $3 }' "$SD/execs.tsv"
+    else
+      printf -- '- none\n'
+    fi
+    printf '\n## Files\n\n'
+    if [ "${#copied[@]}" -gt 0 ]; then for f in "${copied[@]}"; do printf -- '- %s\n' "$(one_line "$f")"; done; else printf -- '- none\n'; fi
+    if [ "${#skipped[@]}" -gt 0 ]; then printf '\nNot copied:\n'; for f in "${skipped[@]}"; do printf -- '- %s\n' "$(one_line "$f")"; done; fi
+    if [ "${#deleted[@]}" -gt 0 ]; then printf '\nDeleted in the worktree:\n'; for f in "${deleted[@]}"; do printf -- '- %s\n' "$(one_line "$f")"; done; fi
+    printf '\nExec log: exec.log\n'
+  } > "$SD/result.md.tmp"
+  mv -f "$SD/result.md.tmp" "$SD/result.md"
+  spike_set verdict "$verdict"
+  spike_set state "done"
+  remove_worktree "$wt"
+  printf '%s\n' "${SD#"$ROOT"/}/result.md"
+}
+
+spike_abort() {
+  [ $# -eq 2 ] || die "usage: plan.sh spike abort <plan> <id>"
+  spike_dir "$1" "$2"
+  local wt
+  wt=$(open_worktree)
+  spike_set state aborted
+  remove_worktree "$wt"
+}
+
+cmd_spike() {
+  local sub=${1:-}
+  [ $# -gt 0 ] && shift
+  # --repo may come anywhere before -- (exec passes everything after -- through).
+  local pre=() rest=()
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --) rest=("$@"); break ;;
+      --repo) [ $# -ge 2 ] || die "--repo needs a directory."; REPO_OPT=$2; shift 2 ;;
+      *) pre+=("$1"); shift ;;
+    esac
+  done
+  set -- "${pre[@]+"${pre[@]}"}" "${rest[@]+"${rest[@]}"}"
+  case "$sub" in
+    new) spike_new "$@" ;;
+    exec) spike_exec "$@" ;;
+    done) spike_done "$@" ;;
+    abort) spike_abort "$@" ;;
+    *) die "usage: plan.sh spike new|exec|done|abort <plan> <id> ..." ;;
+  esac
+}
+
+cmd=${1:-}
+[ $# -gt 0 ] && shift
+case "$cmd" in
+  new)         cmd_new "$@" ;;
+  open)        cmd_open "$@" ;;
+  status)      cmd_status "$@" ;;
+  link)        cmd_link "$@" ;;
+  charge)      cmd_charge "$@" ;;
+  budget)      cmd_budget "$@" ;;
+  estimate)    cmd_estimate "$@" ;;
+  fits)        cmd_fits "$@" ;;
+  uncovered)   cmd_uncovered "$@" ;;
+  continue)    cmd_continue "$@" ;;
+  answer)      cmd_answer "$@" ;;
+  criterion)   cmd_criterion "$@" ;;
+  cover)       cmd_cover "$@" ;;
+  attack)      cmd_attack "$@" ;;
+  conformance) cmd_conformance "$@" ;;
+  scope)       cmd_scope "$@" ;;
+  accept)      cmd_accept "$@" ;;
+  ready)       cmd_ready "$@" ;;
+  spike)       cmd_spike "$@" ;;
+  -h|--help|help) help ;;
+  "") usage 2 ;;
+  *) printf 'plan: unknown command %s\n' "$cmd" >&2; usage 2 ;;
+esac

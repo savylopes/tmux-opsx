@@ -1,0 +1,348 @@
+#!/usr/bin/env bash
+# Scripted tests for skills/opsx-plan/plan.sh, spike-guard.sh, the /opsx-plan
+# skill, agents/opsx-spike.md, the install.sh wiring and README.
+#
+# Uses scratch git repos, a scratch HOME and a scratch XDG_STATE_HOME (spike
+# worktrees); no network, no agent CLI, no tmux.
+# Usage: bash tests/test-plan.sh
+# Assertions are eval'd strings, so variables read only there look unused.
+# shellcheck disable=SC2034,SC2016
+set -u
+REPO=$(cd -- "$(dirname -- "$0")/.." && pwd)
+P=$REPO/skills/opsx-plan/plan.sh
+G=$REPO/skills/opsx-plan/spike-guard.sh
+Q=$REPO/skills/opsx-questions/questions.sh
+SK=$REPO/skills/opsx-plan/SKILL.md
+AG=$REPO/agents/opsx-spike.md
+SP=$(cd -P -- "$(mktemp -d "${TMPDIR:-/tmp}/plan-test.XXXXXX")" && pwd)
+trap 'rm -rf "$SP"' EXIT
+export XDG_STATE_HOME=$SP/state
+SROOT=$XDG_STATE_HOME/tmux-opsx/spikes
+pass=0; fail=0
+ok(){ if (eval "$2"); then echo "PASS $1"; pass=$((pass+1)); else echo "FAIL $1"; fail=$((fail+1)); fi; }
+newrepo(){
+  local d=$SP/$1; mkdir -p "$d"; git -C "$d" init -q; git -C "$d" config user.email t@t; git -C "$d" config user.name t
+  printf 'hello\n' > "$d/README.md"; git -C "$d" add README.md; git -C "$d" commit -qm init; printf '%s' "$d"
+}
+fm(){ awk '/^---$/{n++; next} n==1{print} n>=2{exit}' "$1"; }
+
+# ---------------------------------------------------------------- usage
+out=$("$P" --help); rc=$?
+ok "--help exits 0 and lists every command" '[ $rc -eq 0 ] && for c in new open status link charge budget estimate fits uncovered continue answer criterion cover attack conformance scope accept ready spike; do printf "%s" "$out" | grep -qE "(^|[ |])$c([ |]|\$)" || { echo "missing $c"; exit 1; }; done'
+"$P" bogus >/dev/null 2>&1; rc=$?
+ok "unknown command exits non-zero" '[ $rc -ne 0 ]'
+
+# ---------------------------------------------------------------- 1.1 new
+R=$(newrepo r1)
+out=$(cd "$R" && "$P" new med-43 --source ticket:MED-43 --budget 40 --rounds 2 --max-spikes 3); rc=$?
+ok "New plan: prints the name, writes the plan file" '[ $rc -eq 0 ] && [ "$out" = med-43 ] && [ -f "$R/.opsx/plans/med-43.md" ] && [ -f "$R/.opsx/plans/med-43/meta" ]'
+ok "New plan: meta holds source, budget, rounds, max-spikes" 'grep -qx "source=ticket:MED-43" "$R/.opsx/plans/med-43/meta" && grep -qx "budget=40" "$R/.opsx/plans/med-43/meta" && grep -qx "rounds=2" "$R/.opsx/plans/med-43/meta" && grep -qx "max_spikes=3" "$R/.opsx/plans/med-43/meta"'
+out=$(cd "$R" && "$P" new other --source text:other-thing); rc=$?
+ok "New plan: .gitignore holds .opsx/plans/ exactly once after a second plan" '[ $rc -eq 0 ] && [ "$(grep -cx ".opsx/plans/" "$R/.gitignore")" -eq 1 ]'
+want='## Goal and scope|## Decisions|## Answers|## Spikes|## Conformance|## Found out of scope|## User answers|## Not covered|## Risks and notes for the proposal'
+ok "Skeleton sections: nine headings in order" '[ "$(grep "^## " "$R/.opsx/plans/med-43.md" | paste -sd "|" -)" = "$want" ]'
+before=$(cd "$R" && find .opsx | sort | md5sum)
+(cd "$R" && "$P" new '../x' --source text:x >/dev/null 2>&1); rc=$?
+ok "Unsafe name refused: exit 2, nothing created" '[ $rc -eq 2 ] && [ "$(cd "$R" && find .opsx | sort | md5sum)" = "$before" ] && [ ! -e "$R/.opsx/x" ] && [ ! -e "$R/x" ]'
+(cd "$R" && "$P" new 'a-name-that-is-far-longer-than-thirty' --source text:x >/dev/null 2>&1); rc=$?
+ok "Name over 30 characters refused with exit 2" '[ $rc -eq 2 ]'
+out=$(cd "$R" && "$P" new med-43 --source text:other); rc=$?
+ok "Other source gets a suffix: med-43-2" '[ $rc -eq 0 ] && [ "$out" = med-43-2 ] && [ -f "$R/.opsx/plans/med-43-2.md" ]'
+sum=$(md5sum < "$R/.opsx/plans/med-43/meta")
+err=$(cd "$R" && "$P" new med-43 --source ticket:MED-43 2>&1 >/dev/null); rc=$?
+ok "Same source again: non-zero, names --continue, plan unchanged" '[ $rc -ne 0 ] && printf "%s" "$err" | grep -q -- "--continue" && [ "$(md5sum < "$R/.opsx/plans/med-43/meta")" = "$sum" ]'
+out=$(cd "$R" && "$P" open med-43); rc=$?
+ok "open prints the plan file path" '[ $rc -eq 0 ] && [ "$out" = "$R/.opsx/plans/med-43.md" ]'
+(cd "$R" && "$P" open nope >/dev/null 2>&1); rc=$?
+ok "open of a missing plan exits 1" '[ $rc -eq 1 ]'
+
+# ---------------------------------------------------------------- 1.2 link, budget, estimate, fits
+printf 'Q1\topen\ttext\tWhere does X write?\nQ2\topen\ttext\tWho owns Y?\n' > "$SP/q.tsv"
+RUN=$(cd "$R" && "$Q" run new settle --questions-file "$SP/q.tsv" --rounds 2 --coverage-rounds-run 1 --coverage-subagents 2)
+# Q1: answer (2 attempts) + challenge-a + challenge-b = 4; Q2: answer = 1; questions sum 5, coverage 2.
+(cd "$R" && "$Q" record "$RUN" Q1 --round 1 --stage answer --verdict answered --sources 1 --attempts 2 \
+  && "$Q" record "$RUN" Q1 --round 1 --stage challenge-a --verdict stands --sources 1 \
+  && "$Q" record "$RUN" Q1 --round 1 --stage challenge-b --verdict stands --sources 1 \
+  && "$Q" record "$RUN" Q2 --round 1 --stage answer --verdict needs-human)
+ok "linked run fixture sums to subagents=5 plus coverage 2" '[ "$(cd "$R" && "$Q" status "$RUN" | grep -v ^coverage | grep -oE "subagents=[0-9]+" | cut -d= -f2 | paste -sd+ - | bc)" -eq 5 ] && (cd "$R" && "$Q" status "$RUN") | grep -q "^coverage rounds=1 subagents=2 "'
+(cd "$R" && "$P" link p "$RUN" >/dev/null 2>&1); rc=$?
+ok "link on a missing plan fails" '[ $rc -ne 0 ]'
+(cd "$R" && "$P" new p --source text:p >/dev/null)
+(cd "$R" && "$P" link p "$RUN"); rc=$?
+ok "Runs are linked: exit 0 and status lists the run id" '[ $rc -eq 0 ] && (cd "$R" && "$P" status p) | grep -qx "run $RUN"'
+cp "$R/.opsx/plans/p/runs" "$SP/runs.before"
+(cd "$R" && "$P" link p no-such-run >/dev/null 2>&1); rc1=$?
+(cd "$R" && "$P" link p 20990101-000000-abcd >/dev/null 2>&1); rc2=$?
+ok "Unknown run refused: non-zero, run list unchanged" '[ $rc1 -ne 0 ] && [ $rc2 -ne 0 ] && cmp -s "$SP/runs.before" "$R/.opsx/plans/p/runs"'
+(cd "$R" && "$P" link p "$RUN")
+ok "link twice keeps one entry" '[ "$(grep -cx "$RUN" "$R/.opsx/plans/p/runs")" -eq 1 ]'
+(cd "$R" && "$P" charge p 3)
+wt=$(cd "$R" && "$P" spike new p S1)
+(cd "$R" && "$P" spike exec p S1 -- true >/dev/null)
+(cd "$R" && "$P" spike done p S1 --verdict confirmed >/dev/null)
+out=$(cd "$R" && "$P" budget p)
+ok "Used sums linked runs and spikes: used=11" '[ "$out" = "budget=40 used=11 left=29" ]'
+out=$("$P" estimate settle --questions 4 --rounds 2)
+ok "Estimate: settle 4 questions 2 rounds prints 24" '[ "$out" = 24 ]'
+out=$("$P" estimate challenge --questions 5)
+ok "Estimate: challenge 5 prints 10" '[ "$out" = 10 ]'
+(cd "$R" && "$P" new tight --source text:tight --budget 12 >/dev/null)
+(cd "$R" && "$P" fits tight 30 2>/dev/null); rc=$?
+ok "Run over budget is refused: fits 30 with left=12 exits 1" '[ $rc -eq 1 ]'
+(cd "$R" && "$P" fits tight 12); rc=$?
+ok "fits exactly left exits 0" '[ $rc -eq 0 ]'
+(cd "$R" && "$P" uncovered p Q5 'budget: needs 18, left 7'); rc=$?
+ok "Not covered listed: status shows Q5 with its reason" '[ $rc -eq 0 ] && (cd "$R" && "$P" status p) | grep -qx "not-covered Q5 budget: needs 18, left 7"'
+(cd "$R" && "$P" continue p --budget 20 > "$SP/cont"); rc=$?
+ok "Budget grows: continue --budget 20 on budget=40 gives budget=60" '[ $rc -eq 0 ] && (cd "$R" && "$P" budget p) | grep -q "^budget=60 "'
+ok "continue prints the not-covered items and clears them" 'grep -q "^Q5	budget: needs 18, left 7$" "$SP/cont" && ! (cd "$R" && "$P" status p) | grep -q "^not-covered"'
+(cd "$R" && "$P" continue nope --budget 20 >/dev/null 2>&1); rc=$?
+ok "Missing plan: continue exits non-zero" '[ $rc -ne 0 ]'
+
+# ---------------------------------------------------------------- 1.3 answer
+out=$(cd "$R" && printf 'Use Postgres.' | "$P" answer med-43 Q3); rc=$?
+ok "Answer saved as a file, path printed" '[ $rc -eq 0 ] && [ "$out" = ".opsx/plans/med-43/answers/Q3.md" ] && grep -q "Use Postgres." "$R/.opsx/plans/med-43/answers/Q3.md"'
+(cd "$R" && "$Q" cite -- '.opsx/plans/med-43/answers/Q3.md' 1 'Use Postgres.'); rc=$?
+ok "Answer saved as a file: questions.sh cite -- passes" '[ $rc -eq 0 ]'
+(cd "$R" && printf 'x' | "$P" answer med-43 '../Q3' >/dev/null 2>&1); rc=$?
+ok "Unsafe item id refused: exit 2, nothing written" '[ $rc -eq 2 ] && [ ! -e "$R/.opsx/plans/med-43/Q3.md" ] && [ "$(ls "$R/.opsx/plans/med-43/answers")" = Q3.md ]'
+(cd "$R" && printf 'a\033[31mred\033]0;t\007' | "$P" answer med-43 Q4 >/dev/null)
+ok "answer strips control characters" '! LC_ALL=C grep -q "$(printf "\033")" "$R/.opsx/plans/med-43/answers/Q4.md" && grep -q "red" "$R/.opsx/plans/med-43/answers/Q4.md"'
+head -c 1048577 /dev/zero | tr '\0' a > "$SP/big"
+(cd "$R" && "$P" answer med-43 Q9 < "$SP/big" >/dev/null 2>&1); rc=$?
+ok "answer over 1 MiB refused" '[ $rc -eq 2 ] && [ ! -e "$R/.opsx/plans/med-43/answers/Q9.md" ]'
+
+# ---------------------------------------------------------------- 2.1 criteria, conformance
+(cd "$R" && "$P" new cp --source text:cp >/dev/null)
+(cd "$R" && printf 'Rate limit is per API key' | "$P" criterion add cp C1 ticket:MED-43); rc=$?
+ok "Criteria stored: C1 missing with its text" '[ $rc -eq 0 ] && (cd "$R" && "$P" conformance cp) | grep -qx "C1 missing items=- Rate limit is per API key"'
+cp "$R/.opsx/plans/cp/criteria.tsv" "$SP/crit.before"
+(cd "$R" && printf x | "$P" criterion add cp X1 text >/dev/null 2>&1); rc=$?
+ok "Bad criterion id: exit 2, nothing stored" '[ $rc -eq 2 ] && cmp -s "$SP/crit.before" "$R/.opsx/plans/cp/criteria.tsv"'
+(cd "$R" && printf 'Second criterion' | "$P" criterion add cp C2 text && "$P" cover cp C1 Q2 covered && "$P" cover cp C2 Q4 partial)
+out=$(cd "$R" && "$P" conformance cp)
+ok "Matrix from cover records: C1 covered items=Q2, C2 partial items=Q4" 'printf "%s\n" "$out" | grep -q "^C1 covered items=Q2 " && printf "%s\n" "$out" | grep -q "^C2 partial items=Q4 "'
+(cd "$R" && "$P" attack cp C1 invalidated)
+ok "Invalidated criterion: C1 missing" '(cd "$R" && "$P" conformance cp) | grep -q "^C1 missing "'
+(cd "$R" && "$P" new wk --source text:wk >/dev/null && printf 'c' | "$P" criterion add wk C1 text && "$P" cover wk C1 Q1 covered && "$P" attack wk C1 weakened)
+ok "weakened caps a covered criterion at partial" '(cd "$R" && "$P" conformance wk) | grep -q "^C1 partial items=Q1 "'
+(cd "$R" && "$P" cover cp C9 Q1 covered >/dev/null 2>&1); rc=$?
+ok "cover of an unknown criterion refused" '[ $rc -ne 0 ]'
+
+# ---------------------------------------------------------------- 2.2 scope, accept, ready
+(cd "$R" && "$P" scope p Q6 out 'billing is out of scope in MED-43'); rc=$?
+ok "Out-of-scope item set aside: status lists Q6 with the reason" '[ $rc -eq 0 ] && (cd "$R" && "$P" status p) | grep -qx "out-of-scope Q6 billing is out of scope in MED-43"'
+(cd "$R" && "$P" new rd --source text:rd >/dev/null && printf 'goal' | "$P" criterion add rd G1 text && printf 'one' | "$P" criterion add rd C1 text && printf 'two' | "$P" criterion add rd C2 text && "$P" cover rd G1 Q1 covered && "$P" cover rd C1 Q1 covered)
+out=$(cd "$R" && "$P" ready rd); rc=$?
+ok "Missing criterion blocks: ready exits 1 and prints C2" '[ $rc -eq 1 ] && printf "%s" "$out" | grep -q "C2" && ! printf "%s" "$out" | grep -q "C1"'
+out=$(cd "$R" && printf 'Out of this release, agreed with the PO.' | "$P" accept rd C2); rc=$?
+ok "accept saves the reason as a citable answer file" '[ $rc -eq 0 ] && [ "$out" = ".opsx/plans/rd/answers/C2.md" ] && (cd "$R" && "$Q" cite -- "$out" 1 "agreed with the PO.")'
+(cd "$R" && "$P" ready rd >/dev/null); rc=$?
+ok "Accepted criterion passes: ready exits 0" '[ $rc -eq 0 ]'
+(cd "$R" && "$P" new nog --source text:nog >/dev/null && printf 'one' | "$P" criterion add nog C1 text && "$P" cover nog C1 Q1 covered)
+out=$(cd "$R" && "$P" ready nog); rc=$?
+ok "ready without G1 exits 1" '[ $rc -eq 1 ] && printf "%s" "$out" | grep -q G1'
+
+# ---------------------------------------------------------------- 3.1 / 3.2 spikes
+R2=$(newrepo r2)
+(cd "$R2" && "$P" new p --source text:p --max-spikes 1 >/dev/null)
+br_before=$(git -C "$R2" branch -a | md5sum); log_before=$(git -C "$R2" log --all --oneline | md5sum)
+wt=$(cd "$R2" && "$P" spike new p S1); rc=$?
+ok "spike new: detached worktree under the spikes state directory" '[ $rc -eq 0 ] && [ "$wt" = "$SROOT/r2-p-S1" ] && [ -f "$wt/.git" ] && [ "$(git -C "$wt" rev-parse --abbrev-ref HEAD)" = HEAD ]'
+(cd "$R2" && "$P" spike new p S2 >/dev/null 2>&1); rc=$?
+ok "Spike cap: second spike with --max-spikes 1 refused, no worktree" '[ $rc -ne 0 ] && [ ! -e "$SROOT/r2-p-S2" ] && [ "$(git -C "$R2" worktree list | wc -l)" -eq 2 ]'
+printf '#!/bin/sh\necho probe-ran > probe.out\necho ok\n' > "$wt/probe.sh"
+printf 'changed\n' >> "$wt/README.md"
+out=$(cd "$R2" && "$P" spike exec p S1 -- bash probe.sh); rc=$?
+ok "spike exec runs in the worktree and passes the exit code" '[ $rc -eq 0 ] && [ "$out" = ok ] && [ "$(cat "$wt/probe.out")" = probe-ran ]'
+(cd "$R2" && "$P" spike exec p S1 -- sh -c 'exit 7' >/dev/null); rc=$?
+ok "spike exec exits with the command's code" '[ $rc -eq 7 ]'
+LOG=$R2/.opsx/plans/p/spikes/S1/exec.log
+ok "Network state recorded: network: off or network: not enforced" 'grep -qxE "network: (off|not enforced)" "$LOG"'
+ok "exec log records the command and the exit code" 'grep -qx "command: bash probe.sh" "$LOG" && grep -qx "exit: 0" "$LOG" && grep -qx "exit: 7" "$LOG"'
+(cd "$R2" && "$P" spike exec p S1 -- head -c 70000 /dev/zero >/dev/null); rc=$?
+ok "exec log caps output at 64 KiB" '[ $rc -eq 0 ] && [ "$(wc -c < "$LOG")" -lt 70000 ] && grep -q "output truncated at 65536 bytes" "$LOG"'
+(cd "$R2" && "$P" spike exec p S1 true >/dev/null 2>&1); rc=$?
+ok "spike exec without -- is refused" '[ $rc -eq 2 ]'
+out=$(cd "$R2" && "$P" spike done p S1 --verdict confirmed); rc=$?
+D=$R2/.opsx/plans/p/spikes/S1
+ok "Spike round trip: probe.sh and result.md kept" '[ $rc -eq 0 ] && [ -f "$D/probe.sh" ] && [ -f "$D/result.md" ] && [ -f "$D/probe.out" ] && [ -f "$D/README.md" ] && [ -f "$D/exec.log" ]'
+ok "Spike round trip: result.md records the verdict and the exit codes" 'grep -qx "verdict: confirmed" "$D/result.md" && grep -q "bash probe.sh. exit=0" "$D/result.md" && grep -q "exit=7" "$D/result.md"'
+ok "Spike round trip: worktree gone from disk and git worktree list" '[ ! -e "$wt" ] && ! git -C "$R2" worktree list | grep -qF "$wt"'
+ok "Spike round trip: branches and log unchanged" '[ "$(git -C "$R2" branch -a | md5sum)" = "$br_before" ] && [ "$(git -C "$R2" log --all --oneline | md5sum)" = "$log_before" ]'
+(cd "$R2" && "$P" spike exec p S1 -- true >/dev/null 2>&1); rc=$?
+ok "exec on a finished spike refused" '[ $rc -ne 0 ]'
+(cd "$R2" && "$P" new t --source text:t >/dev/null)
+(cd "$R2" && "$P" spike new t S1 --timeout 1 >/dev/null)
+(cd "$R2" && "$P" spike exec t S1 -- sleep 5 >/dev/null); rc=$?
+ok "Timeout: exit 124 and the exec log records it" '[ $rc -eq 124 ] && grep -qx "timed out after 1s" "$R2/.opsx/plans/t/spikes/S1/exec.log" && grep -qx "exit: 124" "$R2/.opsx/plans/t/spikes/S1/exec.log"'
+wt2=$SROOT/r2-t-S1
+(cd "$R2" && "$P" spike abort t S1); rc=$?
+ok "spike abort removes the worktree without copying" '[ $rc -eq 0 ] && [ ! -e "$wt2" ] && [ ! -e "$R2/.opsx/plans/t/spikes/S1/result.md" ] && ! git -C "$R2" worktree list | grep -qF "$wt2"'
+(cd "$R2" && "$P" spike new t S2 --timeout 601 >/dev/null 2>&1); rc=$?
+ok "spike timeout over 600 refused" '[ $rc -eq 2 ] && [ ! -e "$SROOT/r2-t-S2" ]'
+(cd "$R2" && "$P" spike new t '../x' >/dev/null 2>&1); rc=$?
+ok "unsafe spike id refused" '[ $rc -eq 2 ]'
+(cd "$R2" && "$P" new n --source text:n >/dev/null && "$P" spike new n S1 --network >/dev/null && "$P" spike exec n S1 -- true >/dev/null)
+ok "--network spike logs network: on" 'grep -q "^network: on" "$R2/.opsx/plans/n/spikes/S1/exec.log"'
+if unshare --user --net true 2>/dev/null; then
+  (cd "$R2" && "$P" spike exec t S1 -- true >/dev/null 2>&1)
+  (cd "$R2" && "$P" new u --source text:u >/dev/null && "$P" spike new u S1 >/dev/null)
+  out=$(cd "$R2" && "$P" spike exec u S1 -- cat /proc/net/dev 2>/dev/null)
+  ok "network off: only the loopback interface inside the spike (unshare works here)" '! printf "%s" "$out" | grep -vE "^ *(lo|Inter-| face)" | grep -q ":"'
+  (cd "$R2" && "$P" spike abort u S1)
+fi
+(cd "$R2" && "$P" spike abort n S1)
+# exec from inside the spike worktree finds the plan in the main checkout
+(cd "$R2" && "$P" new w --source text:w >/dev/null)
+wt3=$(cd "$R2" && "$P" spike new w S1)
+(cd "$wt3" && "$P" spike exec w S1 -- true >/dev/null); rc=$?
+ok "spike exec works from inside the worktree (plans live in the main checkout)" '[ $rc -eq 0 ] && [ ! -e "$wt3/.opsx" ]'
+
+# ---------------------------------------------------------------- 3.3 guard
+hook(){ printf '%s' "$1" | "$G" 2>"$SP/gerr"; }
+j_write(){ jq -cn --arg t "$1" --arg p "$2" '{tool_name:$t, tool_input:{file_path:$p, content:"x"}}'; }
+j_bash(){ jq -cn --arg c "$1" '{tool_name:"Bash", tool_input:{command:$c}}'; }
+hook "$(j_write Write "$R2/README.md")"; rc=$?
+ok "Write outside the worktree denied with a reason" '[ $rc -eq 2 ] && [ -s "$SP/gerr" ]'
+hook "$(j_write Write "$wt3/probe.sh")"; rc=$?
+ok "Write inside the worktree allowed" '[ $rc -eq 0 ]'
+hook "$(j_write Edit "$wt3/sub/dir/new.txt")"; rc=$?
+ok "Edit of a new nested file inside the worktree allowed" '[ $rc -eq 0 ]'
+hook "$(j_write Write "$wt3/../../../../README.md")"; rc=$?
+ok "Write escaping the worktree with .. denied" '[ $rc -eq 2 ]'
+ln -s "$R2" "$wt3/escape"
+hook "$(j_write Write "$wt3/escape/README.md")"; rc=$?
+ok "Write through a symlink out of the worktree denied" '[ $rc -eq 2 ]'
+rm -f "$wt3/escape"
+hook "$(j_write Write "$wt3/.git")"; rc=$?
+ok "Write to the worktree's .git file denied" '[ $rc -eq 2 ]'
+mkdir -p "$SROOT/fake"
+hook "$(j_write Write "$SROOT/fake/x")"; rc=$?
+ok "Write in a spikes-root directory without .git denied" '[ $rc -eq 2 ]'
+hook "$(j_write Write "$SROOT/x")"; rc=$?
+ok "Write directly in the spikes root denied" '[ $rc -eq 2 ]'
+hook "$(j_write Write "relative/path")"; rc=$?
+ok "Write with a relative path denied" '[ $rc -eq 2 ]'
+hook '{"tool_name":"Read","tool_input":{"file_path":"/etc/hostname"}}'; rc=$?
+ok "Read, Glob and Grep allowed" '[ $rc -eq 0 ] && hook "{\"tool_name\":\"Glob\",\"tool_input\":{}}" && hook "{\"tool_name\":\"Grep\",\"tool_input\":{}}"'
+hook '{"tool_name":"WebFetch","tool_input":{"url":"https://example.com/"}}'; rc=$?
+ok "other tools denied" '[ $rc -eq 2 ]'
+hook 'not json'; rc=$?
+ok "unparseable hook input denied" '[ $rc -eq 2 ]'
+hook "$(j_bash "$P spike exec w S1 -- bash probe.sh")"; rc=$?
+ok "Bash: plan.sh spike exec next to the guard allowed" '[ $rc -eq 0 ]'
+hook "$(j_bash "git push origin main")"; rc1=$?
+hook "$(j_bash "$P spike exec p S1 -- true; rm -rf ~")"; rc2=$?
+ok "Other Bash denied: git push and a ; chain" '[ $rc1 -eq 2 ] && [ $rc2 -eq 2 ]'
+for bad in "$P spike exec p S1 -- true | sh" "$P spike exec p S1 -- echo \$HOME" "$P spike exec p S1 -- cat < /etc/passwd" \
+           "$P spike exec p S1 -- echo x > f" "$P spike exec p S1 -- true & true" "$P spike exec p S1 -- echo \`id\`" \
+           "$P spike exec p S1 -- true"$'\n'"id" "$P spike exec p S1 -- true"$'\r'"id" "$P spike new p S9" "$P spike exec p S1 true" \
+           "X=1 $P spike exec p S1 -- true" "skills/opsx-plan/plan.sh spike exec p S1 -- true" "/bin/plan.sh spike exec p S1 -- true"; do
+  hook "$(j_bash "$bad")"; rc=$?
+  ok "Bash denied: ${bad:0:60}" '[ $rc -eq 2 ]'
+done
+cp "$P" "$SP/plan.sh"
+hook "$(j_bash "$SP/plan.sh spike exec p S1 -- true")"; rc=$?
+ok "Bash: another plan.sh copy denied" '[ $rc -eq 2 ]'
+(cd "$R2" && "$P" spike abort w S1)
+
+# ---------------------------------------------------------------- 3.4 shellcheck
+if command -v shellcheck >/dev/null 2>&1; then
+  ok "shellcheck clean" 'shellcheck "$REPO"/skills/opsx-plan/*.sh'
+fi
+
+# ---------------------------------------------------------------- 4.1 agent
+ok "Agent definition: name, six tools, hook names spike-guard.sh" 'fm "$AG" | grep -qx "name: \"ops-spike\"" && fm "$AG" | grep -qx "tools: \[Read, Glob, Grep, Write, Edit, Bash\]" && fm "$AG" | grep -q "matcher: \"Write|Edit|Bash\"" && fm "$AG" | grep -q "command: \"\$HOME/.claude/skills/opsx-plan/spike-guard.sh\"" && fm "$AG" | grep -qx "model: inherit"'
+ok "Agent definition: limits (worktree, spike exec, no commit/push, no unnamed install, no unapproved network)" 'grep -q "Only the brief.s worktree" "$AG" && grep -q "Shell only through \`plan.sh spike exec\`" "$AG" && grep -q "A pipeline goes in a script file" "$AG" && grep -q "No commit and no push" "$AG" && grep -q "No unnamed installs" "$AG" && grep -q "No unapproved network" "$AG"'
+ok "Verdict line documented, followed by files and exit codes" 'grep -qx "VERDICT: confirmed|refuted|inconclusive" "$AG" && grep -qx "files:" "$AG" && grep -q "exit=<code>" "$AG"'
+
+# ---------------------------------------------------------------- 4.2 models
+CONF=$REPO/agents/models.conf
+ok "models.conf: claude.spike sonnet, agent/opencode spike inherit" 'grep -Eq "^claude\.spike *= *sonnet$" "$CONF" && grep -Eq "^agent\.spike *= *inherit$" "$CONF" && grep -Eq "^opencode\.spike *= *inherit$" "$CONF"'
+W=$REPO/skills/opsx-run/opsx-window.sh
+out=$(XDG_CONFIG_HOME=$SP/nocfg OPSX_MODELS_CONF=$CONF bash "$W" models --agent-cli claude 2>/dev/null)
+ok "opsx-window.sh models: five run agents only, unchanged" '[ "$out" = "applier opus config
+eval sonnet config
+reviewer opus config
+security opus config
+qa sonnet config" ]'
+out=$(XDG_CONFIG_HOME=$SP/nocfg OPSX_MODELS_CONF=$CONF bash "$W" models --agent-cli claude --all 2>/dev/null)
+ok "opsx-window.sh models --all adds spike for install.sh" 'printf "%s\n" "$out" | grep -qx "spike sonnet config" && printf "%s\n" "$out" | grep -qx "pr-monitor sonnet config"'
+"$W" models --agent-cli claude --spike-model haiku >/dev/null 2>&1; rc=$?
+ok "spike has no --spike-model flag" '[ $rc -ne 0 ]'
+
+# ---------------------------------------------------------------- 5.1 reference
+REFMD=$REPO/skills/opsx-questions/reference.md
+ok "Plan row in the reference: kinds open and decision" 'grep -qE "^ *\| plan \| \`open\`, \`decision\` \|" "$REFMD" && head -n 3 "$REFMD" | grep -q "/opsx-plan"'
+
+# ---------------------------------------------------------------- 5.2 SKILL.md
+ok "Usage and defaults documented" 'fm "$SK" | grep -qx "name: opsx-plan" && fm "$SK" | grep -qx "trigger: /opsx-plan" && fm "$SK" | grep -q "^description: ." && grep -qxF "/opsx-plan [input] [--budget N] [--rounds N] [--max-spikes N] [--continue]" "$SK" && grep -q -- "--budget\` defaults to 40" "$SK" && grep -q -- "--rounds\` defaults to 2" "$SK" && grep -q -- "--max-spikes\` defaults to 3" "$SK"'
+ok "SKILL.md: helpers in all six skill folders" 'for h in opsx-plan/plan.sh opsx-questions/questions.sh opsx-task/opsx-task.sh; do for d in .claude .cursor .agents .codex .config/opencode .gemini; do grep -q "~/$d/skills/$h" "$SK" || { echo "missing ~/$d/skills/$h"; exit 1; }; done; done'
+ok "No window is created: inline, no opsx-window.sh, no opsx-task.sh start" 'grep -q "runs inline in the current session" "$SK" && grep -q "no new tmux window or session" "$SK" && ! grep -q "opsx-window.sh" "$SK" && ! grep -qE "(opsx-task\.sh|\\\$TK\"?) start" "$SK"'
+order=$(grep -E "^### [0-9]\. " "$SK" | sed -E "s/^### [0-9]\. //" | paste -sd "|" -)
+ok "Steps in order: framing, coverage, checkpoint 1, research, derived rounds, conformance, checkpoint 2, plan file, report" '[ "$order" = "Framing|Coverage check|Checkpoint 1|Research|Derived rounds|Conformance check|Checkpoint 2|Plan file and ready gate|Report" ]'
+step(){ awk -v h="$1" '$0 ~ "^### [0-9]\\. " h { f = 1; next } f && /^### [0-9]\. / { exit } f && /^## / { exit } f { print }' "$SK"; }
+ok "Framing documented: five input forms, goal, scope in/out, questions, decisions, spikes" 'step Framing > "$SP/fr" && grep -q "five forms" "$SP/fr" && grep -q "OpenSpec change name" "$SP/fr" && grep -q "ticket key or tracker URL" "$SP/fr" && grep -q "\*\*A file\*\*" "$SP/fr" && grep -q "Free text" "$SP/fr" && grep -q "current conversation" "$SP/fr" && grep -q "\*\*goal\*\*" "$SP/fr" && grep -q "what is in, and what is out" "$SP/fr" && grep -q "open questions" "$SP/fr" && grep -q "decisions" "$SP/fr" && grep -q "spike candidates" "$SP/fr"'
+ok "Nothing runs before confirmation" 'step "Checkpoint 1" | grep -q "No research subagent and no spike starts before the user confirms the list and the estimate" && step "Checkpoint 1" | grep -q "plan.sh\" estimate\|\$PL\" estimate"'
+ok "Engine reuse documented: settle runs, challenge runs, reference.md" 'step Research > "$SP/rs" && grep -q "run new settle" "$SP/rs" && grep -q "run new challenge" "$SP/rs" && grep -q "reference.md" "$SP/rs" && grep -q "Do not invoke \`/opsx-settle\` or \`/opsx-challenge\`" "$SP/rs" && grep -q "link" "$SP/rs" && grep -q "fits" "$SP/rs" && grep -q "at most 6" "$SP/rs" && grep -q "smaller batch, then settle with fewer rounds" "$SP/rs"'
+ok "Coverage: plan mode, charged once, later runs with coverage 0" 'step "Coverage check" > "$SP/cv" && grep -q "\*\*\`plan\`\*\*" "$SP/cv" && grep -q "charge" "$SP/cv" && grep -q -- "--coverage-rounds-run 0 --coverage-subagents 0" "$SP/cv"'
+ok "Follow-up rule documented: derived:<round> and cite --" 'step "Derived rounds" > "$SP/dr" && grep -q "derived:<round>" "$SP/dr" && grep -q "cite --" "$SP/dr"'
+ok "Stop conditions documented: no surviving item, --rounds, budget" 'grep -q "a round adds no surviving item" "$SP/dr" && grep -q -- "\`--rounds\` derived rounds have run" "$SP/dr" && grep -q "does not fit the budget" "$SP/dr"'
+ok "Derived criteria documented: sources and [derived criterion] confirmed" 'step Framing > "$SP/fr" && grep -q "acceptance criteria and Definition of Done" "$SP/fr" && grep -q "## Acceptance criteria" "$SP/fr" && grep -q "\[derived criterion\]" "$SP/fr" && step "Checkpoint 1" | grep -q "\[derived criterion\]"'
+ok "Conformance documented: challenge A per criterion, no rationale, plan.sh attack" 'step "Conformance check" > "$SP/cf" && grep -q "challenge A (internal)" "$SP/cf" && grep -q "one \*\*fresh\*\* \`ops-researcher\`" "$SP/cf" && grep -q "without your rationale" "$SP/cf" && grep -q "attack" "$SP/cf" && grep -q "scope" "$SP/cf" && grep -q "cover" "$SP/cf"'
+ok "Gate documented: propose only after ready exits 0, else blocking and --continue" 'step "Plan file and ready gate" > "$SP/pf" && grep -q "Only when it exits 0" "$SP/pf" && grep -qxF "/opsx:propose <name> -- plan in .opsx/plans/<name>.md" "$SP/pf" && grep -q "blocking criteria" "$SP/pf" && grep -q -- "--continue" "$SP/pf"'
+ok "Residue documented: needs-human, contested, skipped spikes, accept/research more/out of scope" 'step "Checkpoint 2" > "$SP/c2" && grep -q "needs-human" "$SP/c2" && grep -q "contested" "$SP/c2" && grep -q "skipped spike" "$SP/c2" && grep -q "\`accept\`, \`research more\` or \`out of scope\`" "$SP/c2" && grep -q "not challenged" "$SP/c2"'
+ok "Approval documented: plan fields, run | edit | skip, no spike without run" 'step Research > "$SP/rs" && grep -q "hypothesis" "$SP/rs" && grep -q "files it will write" "$SP/rs" && grep -q "pass and fail criterion" "$SP/rs" && grep -q "network" "$SP/rs" && grep -q "default 120 s, at most 600 s" "$SP/rs" && grep -q "\`run | edit | skip\`" "$SP/rs" && grep -q "No spike runs without \`run\`" "$SP/rs" && grep -q "spike skipped" "$SP/rs"'
+ok "Spikes on Codex and Gemini run in the parent after saying the guard does not apply" 'grep -q "\*\*Codex CLI, Gemini CLI\*\*: say once that the spike guard does not apply here" "$SK"'
+ok "Content documented: header, evidence per item, spike fields, conformance matrix" 'grep -q "\*\*Header\*\*: the source, the linked runs" "$SP/pf" && grep -q "evidence kept" "$SP/pf" && grep -q "hypothesis, command, exit code, verdict and the copied files" "$SP/pf" && grep -q "plan.sh conformance\` matrix" "$SP/pf"'
+ok "Write rule documented: own files only, never openspec new change or /opsx:propose" 'grep -q "^## Write only on command" "$SK" && grep -q "write nothing outside \`.opsx/plans/\`, \`.opsx/questions/\` and the spike worktrees" "$SK" && grep -q "never run \`openspec new change\` or \`/opsx:propose\` yourself" "$SK"'
+ok "Report documented: path, budget, spikes, matrix, not covered with --continue, propose" 'step Report > "$SP/rp" && grep -q "plan path" "$SP/rp" && grep -q "budget" "$SP/rp" && grep -q "spikes run" "$SP/rp" && grep -q "skipped" "$SP/rp" && grep -q "conformance matrix" "$SP/rp" && grep -q "not-covered item" "$SP/rp" && grep -q -- "--continue" "$SP/rp" && grep -q "propose command" "$SP/rp"'
+ok "Continue documented: plan.sh continue, contested only when named" 'grep -q "^## Continue a plan" "$SK" && grep -q "continue .<name>. --budget" "$SK" && grep -q "only when the user names it" "$SK"'
+ok "SKILL.md: every plan.sh command it names exists in --help" '( for c in $(grep -oE "\\\$PL\" [a-z]+" "$SK" | awk "{print \$2}" | sort -u); do "$P" --help | grep -qE "(^|[ |])$c([ |]|\$)" || { echo "missing: $c"; exit 1; }; done )'
+ok "SKILL.md: every questions.sh command it names exists" '( for c in $(grep -oE "\\\$QS\" [a-z]+" "$SK" | awk "{print \$2}" | sort -u); do "$Q" --help | grep -qE "questions\.sh $c( |\$)" || { echo "missing: $c"; exit 1; }; done )'
+
+# ---------------------------------------------------------------- 6.1 install
+IH=$SP/ihome; mkdir -p "$IH" "$SP/ibin"
+for b in claude node npm; do printf '#!/bin/sh\necho 1.0.0\n' > "$SP/ibin/$b"; chmod +x "$SP/ibin/$b"; done
+SKILL_DIRS=(.claude/skills .cursor/skills .agents/skills .codex/skills .config/opencode/skills .gemini/skills)
+SFILES=(.claude/agents/opsx-spike.md .cursor/agents/opsx-spike.md .codex/agents/ops-spike.toml .config/opencode/agents/ops-spike.md .gemini/agents/opsx-spike.md)
+n_p_dirs(){ local n=0 d; for d in "${SKILL_DIRS[@]}"; do [ -d "$IH/$d/opsx-plan" ] && n=$((n+1)); done; echo $n; }
+n_s_files(){ local n=0 f; for f in "${SFILES[@]}"; do [ -e "$IH/$f" ] && n=$((n+1)); done; echo $n; }
+run_install(){
+  (cd "$REPO" && env -u CLAUDE_CONFIG_DIR -u CODEX_HOME -u GEMINI_HOME -u OPENCODE_CONFIG_DIR -u TMUX -u TMUX_PANE \
+     -u SUDO_USER -u REAL_HOME -u XDG_CONFIG_HOME -u XDG_DATA_HOME -u XDG_STATE_HOME -u OPSX_MODELS_CONF \
+     HOME="$IH" PATH="$SP/ibin:/usr/bin:/bin" bash ./install.sh --skip-openspec --skip-graphify \
+     --skip-commands --skip-mcp --skip-memory --no-backup "$@" </dev/null 2>&1)
+}
+out=$(run_install); rc=$?
+ok "Install: plan.sh executable in every skill folder" '[ $rc -eq 0 ] && [ -x "$IH/.claude/skills/opsx-plan/plan.sh" ] && [ -x "$IH/.claude/skills/opsx-plan/spike-guard.sh" ] && [ -f "$IH/.claude/skills/opsx-plan/SKILL.md" ] && [ "$(n_p_dirs)" -eq 6 ]'
+ok "Install: verify reports plan files without warnings" 'printf "%s" "$out" | grep -q "plan.sh and spike-guard.sh parse" && ! printf "%s" "$out" | grep -E "missing|not executable|failed to parse" | grep -qE "opsx-plan|spike"'
+CA=$IH/.claude/agents/opsx-spike.md
+ok "Installed for Claude and Cursor: guard path and model from models.conf" 'fm "$CA" | grep -qxF "          command: '"'"'$IH/.claude/skills/opsx-plan/spike-guard.sh'"'"'" && fm "$CA" | grep -qx "model: sonnet" && [ -f "$IH/.cursor/agents/opsx-spike.md" ]'
+ok "Cursor spike: no hook, not readonly" '! fm "$IH/.cursor/agents/opsx-spike.md" | grep -qE "hooks:|spike-guard|readonly"'
+ok "No spike agent for Codex or Gemini" '[ ! -e "$IH/.codex/agents/ops-spike.toml" ] && [ ! -e "$IH/.gemini/agents/opsx-spike.md" ]'
+OS=$IH/.config/opencode/agents/ops-spike.md
+ok "OpenCode permissions: bash denied except plan.sh spike exec*, edit allowed, task denied" 'grep -qx "  edit: allow" "$OS" && grep -qx "  bash:" "$OS" && grep -qx "    \"\\*\": deny" "$OS" && grep -qxF "    \"$IH/.config/opencode/skills/opsx-plan/plan.sh spike exec*\": allow" "$OS" && grep -qx "  task: deny" "$OS" && ! grep -qx "  bash: allow" "$OS" && [ "$(grep -n "\"\\*\": deny" "$OS" | cut -d: -f1)" -lt "$(grep -n "spike exec\\*\": allow" "$OS" | head -n1 | cut -d: -f1)" ]'
+ok "OpenCode spike: no web tools" 'grep -qx "  webfetch: deny" "$OS" && grep -qx "  websearch: deny" "$OS"'
+ok "Install: the installed guard allows its own plan.sh only" 'hook2(){ printf "%s" "$1" | XDG_STATE_HOME=$SP/state "$IH/.claude/skills/opsx-plan/spike-guard.sh" 2>/dev/null; }; hook2 "$(j_bash "$IH/.claude/skills/opsx-plan/plan.sh spike exec p S1 -- true")" && ! hook2 "$(j_bash "$P spike exec p S1 -- true")"'
+ok "Install: other guarded agents still templated (pr-monitor, researcher)" 'grep -qF "$IH/.claude/skills/opsx-pr/monitor-guard.sh" "$IH/.claude/agents/opsx-pr-monitor.md" && grep -qF "$IH/.claude/skills/opsx-questions/webfetch-guard.sh" "$IH/.claude/agents/opsx-researcher.md"'
+mkdir -p "$IH/proj/.opsx/plans/keep" "$IH/.local/state/tmux-opsx/spikes/keep"
+out=$(run_install --uninstall); rc=$?
+ok "Uninstall: opsx-plan folders and every ops-spike file gone" '[ $rc -eq 0 ] && [ "$(n_p_dirs)" -eq 0 ] && [ "$(n_s_files)" -eq 0 ] && [ ! -e "$IH/.claude/skills/opsx-plan" ] && [ ! -e "$IH/.claude/agents/opsx-spike.md" ]'
+ok "Uninstall keeps .opsx/plans/ and the spikes state" '[ -d "$IH/proj/.opsx/plans/keep" ] && [ -d "$IH/.local/state/tmux-opsx/spikes/keep" ]'
+rm -rf "$IH"; mkdir -p "$IH"
+out=$(run_install --skip-plan); rc=$?
+ok "Skip flag: no opsx-plan folder and no ops-spike file" '[ $rc -eq 0 ] && [ "$(n_p_dirs)" -eq 0 ] && [ "$(n_s_files)" -eq 0 ] && [ -f "$IH/.claude/agents/opsx-applier.md" ] && [ -d "$IH/.claude/skills/opsx-questions" ]'
+ok "install --help lists --skip-plan" 'bash "$REPO/install.sh" --help | grep -q -- "--skip-plan"'
+
+# ---------------------------------------------------------------- 6.2 README
+RD=$REPO/README.md
+ok "README entries: section, overview line and install row naming /opsx-plan" 'grep -q "^### Planning before a proposal (\`/opsx-plan\`)" "$RD" && sed -n "/^ your dev harness/,/^\`\`\`/p" "$RD" | grep -q "/opsx-plan" && grep -q "^| \`/opsx-plan\` skill" "$RD"'
+ok "README: usage line matches SKILL.md, --skip-plan listed" 'u=$(grep -m1 -E "^/opsx-plan \[input\]" "$SK"); grep -qF "$u" "$RD" && grep -q -- "--skip-plan" "$RD"'
+ok "README: budget, --continue, isolation layers, Cursor and bash script.sh gaps" 'sed -n "/^### Planning before a proposal/,/^---\$/p" "$RD" > "$SP/rdp" && grep -q "^\*\*Budget\.\*\*" "$SP/rdp" && grep -q -- "--continue" "$SP/rdp" && grep -q "spike-guard.sh" "$SP/rdp" && grep -q "only the approval and the agent.s instructions protect a Cursor spike" "$SP/rdp" && grep -q "bash probe.sh" "$SP/rdp" && grep -q "ready" "$SP/rdp" && grep -q ".opsx/plans/" "$SP/rdp"'
+ok "README: uninstall keeps .opsx/plans/ and spike state" 'sed -n "/^## Uninstall/,/^---\$/p" "$RD" | grep -q "\`.opsx/plans/\` plans" && sed -n "/^## Uninstall/,/^---\$/p" "$RD" | grep -q "ops-spike"'
+
+echo "---"
+echo "$pass passed, $fail failed"
+[ "$fail" -eq 0 ]

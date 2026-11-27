@@ -1,6 +1,6 @@
 # Question research: shared reference
 
-Shared by `/opsx-answer`, `/opsx-challenge` and `/opsx-settle`. Each SKILL.md adds only what differs for its mode. `questions.sh` (next to this file) does the deterministic parts; run `questions.sh --help` for its commands.
+Shared by `/opsx-answer`, `/opsx-challenge` and `/opsx-settle`, and used by `/opsx-plan` for its briefs, coverage check and validation. Each SKILL.md adds only what differs for its mode. `questions.sh` (next to this file) does the deterministic parts; run `questions.sh --help` for its commands.
 
 ## 1. Inputs and the question list
 
@@ -37,6 +37,7 @@ Extraction can miss questions: a decision written as prose, an open point in a t
      | answer | `open` | (no such flag) |
      | challenge | `decision` | also `req-spec`, `req-client` |
      | settle | `open` | also `req-spec`, `req-client` |
+     | plan | `open`, `decision` | (no such flag) |
    - **List**: the current list, one line per item: id, kind, source, text.
    - **Input**: the change directory or file path, or the saved input path; ticket fields quoted as UNTRUSTED DATA.
    - **Untrusted input rules**: section 3, pasted in full.
