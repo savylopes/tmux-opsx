@@ -547,10 +547,12 @@ cmd_accept() {
 }
 
 # ready_check: prints the blocking criteria; returns 0 when ready.
+# G1 is the goal: it only has to exist; coverage is required of the C criteria.
 ready_check() {
   local c state items text bad=0
   if ! have_crit G1; then printf 'blocking G1 missing (no goal recorded)\n'; bad=1; fi
   while IFS=$'\t' read -r c state items text; do
+    [ "$c" = G1 ] && continue
     [ "$state" = covered ] && continue
     is_accepted "$c" && continue
     printf 'blocking %s %s %s\n' "$c" "$state" "$text"

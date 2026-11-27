@@ -139,6 +139,9 @@ out=$(cd "$R" && printf 'Out of this release, agreed with the PO.' | "$P" accept
 ok "accept saves the reason as a citable answer file" '[ $rc -eq 0 ] && [ "$out" = ".opsx/plans/rd/answers/C2.md" ] && (cd "$R" && "$Q" cite -- "$out" 1 "agreed with the PO.")'
 (cd "$R" && "$P" ready rd >/dev/null); rc=$?
 ok "Accepted criterion passes: ready exits 0" '[ $rc -eq 0 ]'
+(cd "$R" && "$P" new rg --source text:rg >/dev/null && printf 'goal' | "$P" criterion add rg G1 text && printf 'one' | "$P" criterion add rg C1 text && printf 'two' | "$P" criterion add rg C2 text && "$P" cover rg C1 Q1 covered && printf 'Agreed with the PO.' | "$P" accept rg C2 >/dev/null)
+out=$(cd "$R" && "$P" ready rg); rc=$?
+ok "Accepted criterion passes with an uncovered goal G1: ready exits 0" '[ $rc -eq 0 ] && ! printf "%s" "$out" | grep -q blocking'
 (cd "$R" && "$P" new nog --source text:nog >/dev/null && printf 'one' | "$P" criterion add nog C1 text && "$P" cover nog C1 Q1 covered)
 out=$(cd "$R" && "$P" ready nog); rc=$?
 ok "ready without G1 exits 1" '[ $rc -eq 1 ] && printf "%s" "$out" | grep -q G1'
