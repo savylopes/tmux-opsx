@@ -1,0 +1,13 @@
+#!/usr/bin/env bash
+# scenario: plan-research / Runs are linked
+# level: L1
+# requirement: Runs are linked to the plan
+set -u
+. "$EVAL_ROOT/evals/_lib/plan.sh"
+mk_repo; pn p --source text:x >/dev/null || fail "new"
+mkdir -p "$R/.opsx"
+printf 'Q1\topen\tconversation\tWhat?\n' > "$EVAL_TMP/q.tsv"
+RUN=$("$QSH" run new settle --questions-file "$EVAL_TMP/q.tsv" --repo "$R" | tail -1) || fail "run new"
+P link p "$RUN"; rc=$?; [ $rc -eq 0 ] || fail "link exit $rc"
+P status p | grep -q "$RUN" || fail "status does not list $RUN"
+echo OK

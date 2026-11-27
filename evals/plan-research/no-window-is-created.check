@@ -1,0 +1,12 @@
+#!/usr/bin/env bash
+# scenario: plan-research / No window is created
+# level: L1
+# requirement: Plan runs inline
+set -u
+. "$EVAL_ROOT/evals/_lib/plan.sh"
+need_skill
+need_grep "$SKILL" 'inline' "says inline"
+need_grep "$SKILL" 'current session|this session|same session|invok' "current session"
+# any mention must be a negation; flag a call line
+if grep -nE 'opsx-window\.sh|opsx-task\.sh +start' "$SKILL" | grep -Eiv '(not|never|no |without|nor|instead)' ; then fail "SKILL.md appears to call opsx-window.sh or opsx-task.sh start"; fi
+echo OK

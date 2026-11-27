@@ -1,0 +1,13 @@
+#!/usr/bin/env bash
+# scenario: plan-research / Same source again
+# level: L1
+# requirement: Plan name collisions
+set -u
+. "$EVAL_ROOT/evals/_lib/plan.sh"
+mk_repo; pn med-43 --source ticket:MED-43 >/dev/null || fail "first"
+printf 'marker\n' >> "$R/.opsx/plans/med-43.md"; h=$(cksum < "$R/.opsx/plans/med-43.md")
+out=$(pn med-43 --source ticket:MED-43 2>&1); rc=$?
+[ $rc -ne 0 ] || fail "second new exited 0"
+printf '%s' "$out" | grep -q -- '--continue' || fail "message does not name --continue: $out"
+[ "$h" = "$(cksum < "$R/.opsx/plans/med-43.md")" ] || fail "plan file changed"
+echo OK

@@ -1,0 +1,11 @@
+#!/usr/bin/env bash
+# scenario: plan-research / README entries
+# level: L1
+# requirement: Plan documentation
+set -u
+. "$EVAL_ROOT/evals/_lib/plan.sh"
+f="$EVAL_ROOT/README.md"
+grep -Eq '^#+ .*Planning before a proposal' "$f" || fail "section heading missing"
+sed -n 1,40p "$f" | grep -q '/opsx-plan' || fail "overview tree line missing /opsx-plan"
+grep -E '^\|' "$f" | grep -q '/opsx-plan' || fail "install table row missing /opsx-plan"
+echo OK

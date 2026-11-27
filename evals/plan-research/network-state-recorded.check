@@ -1,0 +1,12 @@
+#!/usr/bin/env bash
+# scenario: plan-research / Network state recorded
+# level: L1
+# requirement: Spike network off by default
+set -u
+. "$EVAL_ROOT/evals/_lib/plan.sh"
+mk_repo; pn p --source text:x >/dev/null || fail "new"
+P spike new p S1 >/dev/null || fail "spike new"
+P spike exec p S1 -- true >/dev/null 2>&1; rc=$?; [ $rc -eq 0 ] || fail "exec true exit $rc"
+log=$(find "$R/.opsx/plans/p" -name 'exec.log' | head -1); [ -n "$log" ] || fail "no exec.log"
+grep -Eq 'network: (off|not enforced)' "$log" || fail "no network state in log: $(cat "$log")"
+echo OK

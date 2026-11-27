@@ -1,0 +1,12 @@
+#!/usr/bin/env bash
+# scenario: plan-research / Nothing runs before confirmation
+# level: L1
+# requirement: Checkpoint 1 confirms list and cost
+set -u
+. "$EVAL_ROOT/evals/_lib/plan.sh"
+need_skill
+c=$(awk '/^### 3\. /{p=1;next} /^### 4\. /{p=0} p' "$SKILL"); [ -n "$c" ] || fail "no checkpoint 1 step"
+printf '%s\n' "$c" | grep -Eiq 'estimate' || fail "no estimate"
+printf '%s\n' "$c" | grep -Eiq '(no|before|until)[^.]*(subagent|spike)|(subagent|spike)[^.]*(before|until)' || fail "does not say nothing runs before confirmation"
+printf '%s\n' "$c" | grep -Eiq 'confirm' || fail "no confirm"
+echo OK

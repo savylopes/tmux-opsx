@@ -1,0 +1,15 @@
+#!/usr/bin/env bash
+# scenario: plan-research / Steps in order
+# level: L1
+# requirement: Plan pipeline order
+set -u
+. "$EVAL_ROOT/evals/_lib/plan.sh"
+need_skill
+last=0
+for pat in 'framing' 'coverage' 'checkpoint 1' 'research' 'derived' 'conformance' 'checkpoint 2' 'plan file'; do
+  n=$(awk -v p="$pat" 'BEGIN{IGNORECASE=1} /^#{2,4} /{ if (!s && $0 ~ /Steps/) s=1 } s && /^### [0-9]/ && tolower($0) ~ p {print NR; exit}' "$SKILL")
+  [ -n "$n" ] || fail "no step heading for '$pat'"
+  [ "$n" -gt "$last" ] || fail "step '$pat' (line $n) is not after the previous step (line $last)"
+  last=$n
+done
+echo OK

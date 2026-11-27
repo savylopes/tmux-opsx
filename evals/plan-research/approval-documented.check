@@ -1,0 +1,11 @@
+#!/usr/bin/env bash
+# scenario: plan-research / Approval documented
+# level: L1
+# requirement: Spike approval
+set -u
+. "$EVAL_ROOT/evals/_lib/plan.sh"
+need_skill
+for w in 'hypothesis' 'files' 'command' 'pass' 'network' '120' '600' 'run \| edit \| skip|run, edit|`run`' 'skip'; do need_grep "$SKILL" "$w" "spike approval '$w'"; done
+need_grep "$SKILL" '(no|without)[^.]*spike[^.]*run|spike[^.]*(only|without)[^.]*`?run`?|never[^.]*spike' "no spike without run"
+need_grep "$SKILL" 'spike skipped' "needs-human reason 'spike skipped'"
+echo OK

@@ -1,0 +1,14 @@
+#!/usr/bin/env bash
+# scenario: plan-research / New plan
+# level: L1
+# requirement: Plan names and state
+set -u
+. "$EVAL_ROOT/evals/_lib/plan.sh"
+mk_repo
+out=$(pn med-43 --source ticket:MED-43 --budget 40 --rounds 2 --max-spikes 3) || fail "new exit $?"
+printf '%s\n' "$out" | grep -qx 'med-43' || fail "output is '$out', expected med-43"
+[ -f "$R/.opsx/plans/med-43.md" ] || fail "plan file missing"
+[ -d "$R/.opsx/plans/med-43" ] || fail "state dir missing"
+pn other --source text:o >/dev/null || fail "second new"
+n=$(grep -cx '\.opsx/plans/' "$R/.gitignore"); [ "$n" -eq 1 ] || fail ".gitignore has $n lines '.opsx/plans/'"
+echo OK

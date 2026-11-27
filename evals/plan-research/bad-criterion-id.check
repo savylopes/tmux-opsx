@@ -1,0 +1,11 @@
+#!/usr/bin/env bash
+# scenario: plan-research / Bad criterion id
+# level: L1
+# requirement: Task criteria recorded at framing
+set -u
+. "$EVAL_ROOT/evals/_lib/plan.sh"
+mk_repo; pn p --source text:x >/dev/null || fail "new"
+printf x | P criterion add p X1 text >/dev/null 2>&1; rc=$?; [ $rc -eq 2 ] || fail "expected 2, got $rc"
+out=$(P conformance p); [ -z "$(printf '%s' "$out" | grep -E '^X1')" ] || fail "X1 stored"
+[ -z "$(printf '%s' "$out" | tr -d '[:space:]')" ] || fail "something stored: $out"
+echo OK

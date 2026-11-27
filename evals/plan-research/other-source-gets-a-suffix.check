@@ -1,0 +1,10 @@
+#!/usr/bin/env bash
+# scenario: plan-research / Other source gets a suffix
+# level: L1
+# requirement: Plan name collisions
+set -u
+. "$EVAL_ROOT/evals/_lib/plan.sh"
+mk_repo; pn med-43 --source ticket:MED-43 >/dev/null || fail "first"
+out=$(pn med-43 --source text:other) || fail "second exit $?"
+printf '%s\n' "$out" | grep -qx 'med-43-2' || fail "got '$out', expected med-43-2"
+echo OK

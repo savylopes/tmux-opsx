@@ -1,0 +1,15 @@
+#!/usr/bin/env bash
+# scenario: plan-research / Matrix from cover records
+# level: L1
+# requirement: Conformance matrix
+set -u
+. "$EVAL_ROOT/evals/_lib/plan.sh"
+mk_repo; pn p --source text:x >/dev/null || fail "new"
+printf 'one' | P criterion add p C1 text || fail c1
+printf 'two' | P criterion add p C2 text || fail c2
+P cover p C1 Q2 covered || fail cover1
+P cover p C2 Q4 partial || fail cover2
+out=$(P conformance p); echo "$out"
+printf '%s\n' "$out" | grep -Eq '^C1 covered items=Q2( |$)' || fail "C1 line"
+printf '%s\n' "$out" | grep -Eq '^C2 partial items=Q4( |$)' || fail "C2 line"
+echo OK

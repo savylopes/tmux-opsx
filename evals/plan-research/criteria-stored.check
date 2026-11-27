@@ -1,0 +1,12 @@
+#!/usr/bin/env bash
+# scenario: plan-research / Criteria stored
+# level: L1
+# requirement: Task criteria recorded at framing
+set -u
+. "$EVAL_ROOT/evals/_lib/plan.sh"
+mk_repo; pn p --source text:x >/dev/null || fail "new"
+printf 'Rate limit is per API key' | P criterion add p C1 ticket:MED-43 || fail "criterion add exit $?"
+out=$(P conformance p); echo "$out"
+printf '%s' "$out" | grep -E '^C1 ' | grep -q 'missing' || fail "C1 not missing"
+printf '%s' "$out" | grep -q 'Rate limit is per API key' || fail "text not listed"
+echo OK

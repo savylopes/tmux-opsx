@@ -1,0 +1,15 @@
+#!/usr/bin/env bash
+# scenario: plan-research / Agent definition
+# level: L1
+# requirement: Spike agent
+set -u
+. "$EVAL_ROOT/evals/_lib/plan.sh"
+f="$EVAL_ROOT/agents/opsx-spike.md"; [ -f "$f" ] || fail "agents/opsx-spike.md missing"
+grep -Eq '^name: *"?ops-spike"?' "$f" || fail "name ops-spike"
+t=$(grep -E '^tools:' "$f" | head -1); [ -n "$t" ] || fail "no tools line"
+for w in Read Glob Grep Write Edit Bash; do printf '%s' "$t" | grep -q "\b$w\b" || fail "tool $w missing"; done
+n=$(printf '%s' "$t" | tr -cd ',' | wc -c); [ "$n" -eq 5 ] || fail "tools are not exactly six: $t"
+grep -q 'spike-guard\.sh' "$f" || fail "hook does not name spike-guard.sh"
+for w in 'commit' 'push' 'install' 'network'; do grep -Eiq "$w" "$f" || fail "limit '$w' missing"; done
+grep -Eiq 'plan\.sh.*spike exec|spike exec' "$f" || fail "spike exec limit missing"
+echo OK

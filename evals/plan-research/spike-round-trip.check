@@ -1,0 +1,24 @@
+#!/usr/bin/env bash
+# scenario: plan-research / Spike round trip
+# level: L1
+# requirement: Spike results kept, worktree removed
+set -u
+. "$EVAL_ROOT/evals/_lib/plan.sh"
+mk_repo; pn p --source text:x >/dev/null || fail "new"
+br=$(git -C "$R" branch | md5sum); lg=$(git -C "$R" log --oneline --all | md5sum)
+wt=$(P spike new p S1) || fail "spike new"; wt=$(printf '%s' "$wt" | tail -1)
+[ -d "$wt" ] || fail "worktree '$wt' missing"
+case "$wt" in "$XDG_STATE_HOME"/tmux-opsx/spikes/*) ;; *) fail "worktree outside state dir: $wt";; esac
+printf '#!/bin/bash\nexit 7\n' > "$wt/probe.sh"
+P spike exec p S1 -- bash probe.sh >/dev/null 2>&1; echo "exec exit $?"
+P spike done p S1 --verdict confirmed >/dev/null || fail "done"
+d="$R/.opsx/plans/p/spikes/S1"
+[ -f "$d/probe.sh" ] || fail "probe.sh not copied"
+[ -f "$d/result.md" ] || fail "result.md missing"
+grep -qi 'confirmed' "$d/result.md" || fail "verdict not in result.md"
+grep -Eq '(^|[^0-9])7([^0-9]|$)' "$d/result.md" || fail "exit code 7 not in result.md"
+[ ! -e "$wt" ] || fail "worktree still on disk"
+git -C "$R" worktree list | grep -qF "$wt" && fail "worktree still registered"
+[ "$br" = "$(git -C "$R" branch | md5sum)" ] || fail "branches changed"
+[ "$lg" = "$(git -C "$R" log --oneline --all | md5sum)" ] || fail "log changed"
+echo OK

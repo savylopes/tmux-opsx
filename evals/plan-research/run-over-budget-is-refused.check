@@ -1,0 +1,11 @@
+#!/usr/bin/env bash
+# scenario: plan-research / Run over budget is refused
+# level: L1
+# requirement: Budget fit check
+set -u
+. "$EVAL_ROOT/evals/_lib/plan.sh"
+mk_repo; pn p --source text:x --budget 12 >/dev/null || fail "new"
+P budget p
+P fits p 30 >/dev/null 2>&1; rc=$?; [ $rc -eq 1 ] || fail "expected exit 1 for 30 with left=12, got $rc"
+P fits p 12 >/dev/null 2>&1; rc=$?; [ $rc -eq 0 ] || fail "expected exit 0 for 12 with left=12, got $rc"
+echo OK

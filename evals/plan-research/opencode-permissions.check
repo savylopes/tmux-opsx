@@ -1,0 +1,22 @@
+#!/usr/bin/env bash
+# scenario: plan-research / OpenCode permissions
+# level: L2
+# requirement: Spike on OpenCode, Codex and Gemini
+set -u
+. "$EVAL_ROOT/evals/_lib/plan.sh"
+. "$EVAL_ROOT/evals/_lib/install.sh"
+run_install >"$EVAL_TMP/inst.log" 2>&1 || { tail -20 "$EVAL_TMP/inst.log"; fail "install exit $?"; }
+a="$HOME/.config/opencode/agents/ops-spike.md"; [ -f "$a" ] || fail "opencode agent missing"
+sed -n 1,30p "$a"
+python3 - "$a" <<'PY' || exit 1
+import sys,re
+t=open(sys.argv[1]).read()
+m=re.match(r'---\n(.*?)\n---',t,re.S)
+fm=m.group(1) if m else ''
+if 'plan.sh spike exec' not in fm: print('FAIL: frontmatter has no plan.sh spike exec rule'); sys.exit(1)
+if not re.search(r'bash:',fm): print('FAIL: no bash permission'); sys.exit(1)
+if not re.search(r'["\']\*["\']\s*:\s*deny',fm): print('FAIL: no bash "*": deny'); sys.exit(1)
+if not re.search(r'task:\s*deny',fm): print('FAIL: task not denied'); sys.exit(1)
+if not re.search(r'edit:\s*allow',fm): print('FAIL: edit not allowed'); sys.exit(1)
+PY
+echo OK

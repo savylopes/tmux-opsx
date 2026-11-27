@@ -1,0 +1,11 @@
+#!/usr/bin/env bash
+# scenario: plan-research / Write inside the worktree allowed
+# level: L1
+# requirement: Spike guard on Claude Code
+set -u
+. "$EVAL_ROOT/evals/_lib/plan.sh"
+mk_repo; pn p --source text:x >/dev/null || fail "new"
+wt=$(P spike new p S1 | tail -1) || fail "spike new"
+printf '{"tool_name":"Write","tool_input":{"file_path":"%s/probe.sh","content":"x"}}' "$wt" | bash "$GUARD" >"$EVAL_TMP/o" 2>&1; rc=$?
+cat "$EVAL_TMP/o"; [ $rc -eq 0 ] || fail "expected exit 0, got $rc"
+echo OK

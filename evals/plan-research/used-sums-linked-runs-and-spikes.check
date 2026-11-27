@@ -1,0 +1,20 @@
+#!/usr/bin/env bash
+# scenario: plan-research / Used sums linked runs and spikes
+# level: L1
+# requirement: Budget accounting
+set -u
+. "$EVAL_ROOT/evals/_lib/plan.sh"
+mk_repo; pn p --source text:x >/dev/null || fail "new"
+printf 'Q1\topen\tconversation\tA?\nQ2\topen\tconversation\tB?\n' > "$EVAL_TMP/q.tsv"
+RUN=$("$QSH" run new settle --questions-file "$EVAL_TMP/q.tsv" --coverage-subagents 2 --coverage-rounds-run 1 --repo "$R" | tail -1) || fail "run new"
+"$QSH" record "$RUN" Q1 --round 1 --stage answer --verdict answered --sources 1 --attempts 2 --repo "$R" >/dev/null || fail rec1
+"$QSH" record "$RUN" Q1 --round 1 --stage challenge-a --verdict stands --repo "$R" >/dev/null || fail rec1b
+"$QSH" record "$RUN" Q2 --round 1 --stage answer --verdict answered --sources 1 --attempts 2 --repo "$R" >/dev/null || fail rec2
+"$QSH" status "$RUN" --repo "$R" | grep -o 'subagents=[0-9]*' | tr '\n' ' '; echo
+P link p "$RUN" || fail link
+P charge p 3 || fail charge
+P spike new p S1 >/dev/null || fail "spike new"
+P spike done p S1 --verdict inconclusive >/dev/null || fail "spike done"
+out=$(P budget p); echo "$out"
+printf '%s' "$out" | grep -q 'used=11' || fail "expected used=11"
+echo OK

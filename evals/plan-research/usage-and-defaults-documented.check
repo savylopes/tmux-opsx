@@ -1,0 +1,14 @@
+#!/usr/bin/env bash
+# scenario: plan-research / Usage and defaults documented
+# level: L1
+# requirement: Plan skill entry point
+set -u
+. "$EVAL_ROOT/evals/_lib/plan.sh"
+need_skill
+head -8 "$SKILL" | grep -Eq '^name: *"?opsx-plan"?' || fail "frontmatter name: opsx-plan"
+head -8 "$SKILL" | grep -Eq '^trigger: */opsx-plan' || fail "frontmatter trigger: /opsx-plan"
+need_grep "$SKILL" -- '--budget[^.]*40|40[^.]*--budget' "--budget default 40"
+need_grep "$SKILL" '--rounds[^.]*2|2[^.]*--rounds' "--rounds default 2"
+need_grep "$SKILL" '--max-spikes[^.]*3|3[^.]*--max-spikes' "--max-spikes default 3"
+need_grep "$SKILL" -- '--continue' "--continue"
+echo OK
