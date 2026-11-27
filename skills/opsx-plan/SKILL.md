@@ -136,7 +136,7 @@ On `run`:
 1. `"$PL" spike new '<plan>' '<id>' [--network] [--timeout S]` creates a detached worktree of `HEAD` outside the repository and prints its path. It refuses past `--max-spikes`.
 2. **Claude Code, Cursor CLI, OpenCode**: start one `ops-spike` subagent with a brief: the approved spike plan, the worktree path, and the exact exec line `<plan.sh> spike exec <plan> <id> -- <command...>`. On Claude Code the `plan.sh` in that line is the absolute path of `~/.claude/skills/opsx-plan/plan.sh` (the guard allows only the plan.sh next to it). On Cursor CLI no hook guards the subagent: only the approval and its instructions do. **Codex CLI, Gemini CLI**: say once that the spike guard does not apply here, then run the spike yourself: write the planned files in the worktree and run the command only through `"$PL" spike exec '<plan>' '<id>' -- <command...>`.
 3. Validate the result: `VERDICT: confirmed|refuted|inconclusive`, its files and exit codes, against the exec log `.opsx/plans/<plan>/spikes/<id>/exec.log`.
-4. `"$PL" spike done '<plan>' '<id>' --verdict <verdict>` copies the files, the exec log and a `result.md` to `.opsx/plans/<plan>/spikes/<id>/` and removes the worktree. `"$PL" spike abort '<plan>' '<id>'` removes it without copying. A spike never commits or pushes.
+4. `"$PL" spike done '<plan>' '<id>' --verdict <verdict>` copies the files, the exec log and a `result.md` to `.opsx/plans/<plan>/spikes/<id>/` and removes the worktree. Its `## Repository changes` section lists any branch, tag or other ref the spike created, changed or deleted and any commit in the worktree (also warned about on stderr); it does not undo them. Show any such change to the user and treat the spike's verdict with suspicion. `"$PL" spike abort '<plan>' '<id>'` removes it without copying. A spike never commits or pushes.
 
 The copied files are ordinary `file:` evidence: cite them with `"$QS" cite --`, and a settle run's challengers can attack the answer a spike gave like any other.
 
@@ -156,8 +156,8 @@ Check the conclusion against the task before it can be ready:
 
 1. **Cover.** For each criterion, record which items satisfy it: `"$PL" cover '<plan>' <crit> '<item>' covered|partial`.
 2. **Scope.** For each item, record whether its conclusion stays in scope: `"$PL" scope '<plan>' '<item>' in|out '<reason>'`. An `out` item goes to `## Found out of scope` and does not feed the proposal.
-3. **Independent check.** You filled the matrix, so you would be grading your own work. Create one challenge run with one item per criterion (kind `decision`, text "the plan satisfies <criterion> through <items>"; more than 6 criteria: batches of 6, each linked), check `fits` first, and link it. For each criterion start one **fresh** `ops-researcher` in the `challenge A (internal)` stance, with the plan file path, the criterion and the task input (its saved path), and **without your rationale**. Validate each result as `reference.md` section 5 says, and record each validated `weakened` or `invalidated` with `"$PL" attack '<plan>' <crit> weakened|invalidated`.
-4. `"$PL" conformance '<plan>'` prints the matrix: `<crit> covered|partial|missing items=<ids|-> <text>`.
+3. **Independent check.** You filled the matrix, so you would be grading your own work. Create one challenge run with one item per criterion (kind `decision`, text "the plan satisfies <criterion> through <items>"; more than 6 criteria: batches of 6, each linked), check `fits` first, and link it. For each criterion start one **fresh** `ops-researcher` in the `challenge A (internal)` stance, with the plan file path, the criterion and the task input (its saved path), and **without your rationale**. Validate each result as `reference.md` section 5 says, and record each validated `weakened` or `invalidated` with `"$PL" attack '<plan>' <crit> weakened|invalidated`. An attack applies to the cover records made before it: `weakened` caps them at `partial`, `invalidated` discards them. A `cover` recorded after the attack (new research, for example after `research more` and `--continue`) counts in full and can restore the criterion.
+4. `"$PL" conformance '<plan>'` prints the matrix: `<crit> covered|partial|missing items=<ids|-> <text>`, with ` [out of scope: <reason>]` after a criterion the user put out of scope.
 
 When the budget runs out before this step, record it with `"$PL" uncovered '<plan>' conformance 'budget: ...'`; `--continue` runs it.
 
@@ -167,9 +167,10 @@ Ask the user, with buttons where the CLI has a question tool, about the residue:
 
 - every `needs-human` or `contested` item (show both sides of a contested one);
 - every skipped spike;
-- every `partial` or `missing` criterion, with `accept`, `research more` or `out of scope`.
+- every `partial` or `missing` criterion, with `accept`, `research more` or `out of scope`;
+- the goal `G1` when an `invalidated` attack stands on it, with `accept` or `research more` only (the goal cannot be out of scope).
 
-Save each answer as a citable file: write it to a scratch file, then `"$PL" answer '<plan>' '<item>' < <file>`; for `accept`, `"$PL" accept '<plan>' <crit> < <file>` with the user's reason. `research more` records the item with `plan.sh uncovered` for `--continue`; `out of scope` marks it with `plan.sh scope ... out`. User answers are not challenged.
+Save each answer as a citable file: write it to a scratch file, then `"$PL" answer '<plan>' '<item>' < <file>`; for `accept`, `"$PL" accept '<plan>' <crit> < <file>` with the user's reason. `research more` records the item with `plan.sh uncovered` for `--continue`; the criterion comes back once a later `cover` records it as covered. `out of scope` marks it with `"$PL" scope '<plan>' <crit> out '<the user's reason>'`, which resolves the criterion at the ready gate like `accept`. User answers are not challenged.
 
 ### 8. Plan file and ready gate
 
@@ -179,10 +180,10 @@ Fill `.opsx/plans/<name>.md` (the skeleton `plan.sh new` wrote; keep its heading
 - `## Goal and scope`: the goal, the scope in and out, and the criteria.
 - `## Decisions` and `## Answers`: each item with its validated state (from `questions.sh status`) and the evidence kept.
 - `## Spikes`: each spike with its hypothesis, command, exit code, verdict and the copied files (`spikes/<id>/`).
-- `## Conformance`: the `plan.sh conformance` matrix, with any accepted criteria and their reasons.
+- `## Conformance`: the `plan.sh conformance` matrix, with any accepted or out-of-scope criteria and their reasons.
 - `## Found out of scope`, `## User answers` (with the answer file paths), `## Not covered` (each item with its reason) and `## Risks and notes for the proposal`.
 
-Then run `"$PL" ready '<plan>'`. Only when it exits 0, print:
+Then run `"$PL" ready '<plan>'`. It passes when `G1` exists and has no standing `invalidated` attack (or is accepted), and every `C` criterion is `covered`, accepted or out of scope. Only when it exits 0, print:
 
 ```
 /opsx:propose <name> -- plan in .opsx/plans/<name>.md
@@ -203,7 +204,7 @@ End with:
 
 ## Continue a plan
 
-`/opsx-plan <name> --continue [--budget N]`: run `"$PL" continue '<name>' --budget <N>` (default 40). It adds `N` to the budget and prints the not-covered items (`<item>\t<reason>`), clearing them from the list. Research only those items, from step 4 on, then the conformance check, checkpoint 2 and the plan file again. A `contested` item is re-researched only when the user names it.
+`/opsx-plan <name> --continue [--budget N]`: run `"$PL" continue '<name>' --budget <N>` (default 40). It adds `N` to the budget and prints the not-covered items (`<item>\t<reason>`), clearing them from the list (a copy stays in `.opsx/plans/<name>/uncovered.last`, so a session that dies mid-continue can pick them up from there). Research only those items, from step 4 on, then the conformance check, checkpoint 2 and the plan file again. A `contested` item is re-researched only when the user names it.
 
 ## Write only on command
 

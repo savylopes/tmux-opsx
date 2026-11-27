@@ -85,6 +85,8 @@ Out of scope:
   - `skills/opsx-questions/reference.md` (the `plan` coverage row);
   - `install.sh`: install and uninstall of the skill and the agent, `--skip-plan`, and the guard templating in `install_claude_agent`, which must also match `spike-guard.sh`;
   - `agents/models.conf` (`claude.spike`; Cursor and OpenCode `inherit`);
+  - `skills/opsx-run/opsx-window.sh` (`models --all` lists the `spike` role for claude, agent and opencode);
+  - `openspec/config.yaml` (the context names `ops-spike` and `tests/test-plan.sh`);
   - `README.md`.
 - Runtime: plans live in the repository's git-ignored `.opsx/plans/`, and spike worktrees in `${XDG_STATE_HOME:-~/.local/state}/tmux-opsx/spikes/`.
 - Risk: a spike runs code the agent wrote. Several limits contain this: per-spike approval, the worktree-only write guard, `plan.sh spike exec` as the only shell, the timeout, no network by default, and no commit or push. Cursor CLI's subagent cannot be guarded by a hook, so there the protection is the approval and the agent's instructions only.

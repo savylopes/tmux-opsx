@@ -3725,8 +3725,9 @@ if [ "$SKIP_PLAN" -eq 0 ]; then
     for f in $PLAN_SKILL_FILES; do
       if [ -f "$qroot/opsx-plan/$f" ]; then ok "$(tilde "$qroot/opsx-plan/$f")"; else warn "missing: $qroot/opsx-plan/$f"; FAIL=1; fi
     done
-    [ -x "$qroot/opsx-plan/plan.sh" ] && [ -x "$qroot/opsx-plan/spike-guard.sh" ] \
-      || { warn "not executable: $qroot/opsx-plan/{plan.sh,spike-guard.sh}"; FAIL=1; }
+    if [ ! -x "$qroot/opsx-plan/plan.sh" ] || [ ! -x "$qroot/opsx-plan/spike-guard.sh" ]; then
+      warn "not executable: $qroot/opsx-plan/{plan.sh,spike-guard.sh}"; FAIL=1
+    fi
   done < <(questions_skill_roots)
   if bash -n "$PREFIX/skills/opsx-plan/plan.sh" 2>/dev/null && bash -n "$PREFIX/skills/opsx-plan/spike-guard.sh" 2>/dev/null; then
     ok "plan.sh and spike-guard.sh parse"

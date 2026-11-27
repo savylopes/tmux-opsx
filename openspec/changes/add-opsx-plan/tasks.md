@@ -76,7 +76,7 @@
 
 ## 5. Skill and reference
 
-- [x] 5.1 Add the `plan` row (kinds `open`, `decision`) to the coverage mode table in `skills/opsx-questions/reference.md`, and name `/opsx-plan` in its opening line as a user of the reference. Verify with "Plan row in the reference", and confirm that `tests/test-questions.sh` still passes.
+- [x] 5.1 Add the `plan` row (kinds `open`, `decision`) to the coverage mode table in `skills/opsx-questions/reference.md`, and name `/opsx-plan` in its opening line as a user of the reference. Verify with "Plan row in the reference", and confirm that `tests/test-questions.sh` still passes. (Qualified: 2 checks fail, "coverage mode kinds agree ... (review F2)" and "spec: coverage writes nothing outside .opsx/questions/ ... (review F4)". They read files under the archived `openspec/changes/add-opsx-questions/` and fail the same way on `main`, so this change did not cause them. Every other check passes.)
 - [x] 5.2 Write `skills/opsx-plan/SKILL.md` (frontmatter `name: opsx-plan`, a description with triggers, `trigger: /opsx-plan`):
   - usage and defaults, and the helper lookup for `plan.sh`, `questions.sh` and `opsx-task.sh` across the six skill roots;
   - the inline rule;
@@ -116,7 +116,7 @@
   - the uninstall paragraph naming what is kept.
 
   Verify with "README entries".
-- [x] 6.3 Run `bash tests/test-plan.sh`, `bash tests/test-questions.sh`, `bash tests/test-agent-models.sh` and `openspec validate add-opsx-plan --strict`. Verify that all of them pass.
+- [x] 6.3 Run `bash tests/test-plan.sh`, `bash tests/test-questions.sh`, `bash tests/test-agent-models.sh` and `openspec validate add-opsx-plan --strict`. Verify that all of them pass. (Qualified: `tests/test-questions.sh` has 2 failures that also occur on `main`, from the archived `add-opsx-questions` change; see 5.1. The other three pass.)
 
 ## Workflow follow-up
 

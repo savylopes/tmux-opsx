@@ -86,7 +86,7 @@ A name that already belongs to another source SHALL get `-2`, `-3`, and so on. `
 `plan.sh budget <plan>` SHALL print `budget=<b> used=<u> left=<l>`. `used` SHALL be the sum of:
 - the `subagents=` of the question lines and of the `coverage` line of every linked run's `questions.sh status`;
 - the amounts recorded with `plan.sh charge <plan> <n>`;
-- the number of spikes that ran.
+- the number of spikes created with `plan.sh spike new`, since each starts a subagent, also when it is aborted before any exec.
 
 #### Scenario: Used sums linked runs and spikes
 - **WHEN** a plan has one linked run whose status lines sum to `subagents=5` with coverage `subagents=2`, one `plan.sh charge <plan> 3`, and one finished spike
@@ -144,8 +144,8 @@ Criteria SHALL come from the ticket's acceptance criteria and Definition of Done
 
 ### Requirement: Conformance matrix
 For each criterion the skill SHALL record which plan items satisfy it, with `plan.sh cover <plan> <crit-id> <item-id> covered|partial`. `plan.sh conformance <plan>` SHALL print one line per criterion: `<crit-id> covered|partial|missing items=<ids|-> <text>`. The state SHALL be:
-- `covered` when a `covered` item is recorded and no attack succeeded;
-- `partial` when only `partial` items are recorded or an attack weakened it;
+- `covered` when a `covered` item is recorded and no later attack succeeded on it;
+- `partial` when only `partial` items count, or a later `weakened` attack caps a `covered` item;
 - `missing` otherwise.
 
 #### Scenario: Matrix from cover records
@@ -158,6 +158,13 @@ For each criterion the skill SHALL record which plan items satisfy it, with `pla
 #### Scenario: Invalidated criterion
 - **WHEN** `C1` has a `covered` item and `plan.sh attack p C1 invalidated` runs
 - **THEN** `plan.sh conformance p` prints `C1 missing`
+
+### Requirement: Attacks apply to earlier cover records
+An attack SHALL apply only to the cover records made before it. A cover record made after the attack, for example from `research more` and `--continue`, SHALL count in full, so new research can restore the criterion.
+
+#### Scenario: Covered after an attack
+- **WHEN** `C1` has a `covered` item `Q1`, `plan.sh attack p C1 invalidated` runs, and then `plan.sh cover p C1 Q9 covered` runs
+- **THEN** `plan.sh conformance p` prints `C1 covered items=Q1,Q9`
 
 ### Requirement: Independent conformance check
 After research, one fresh `ops-researcher` per criterion, in the `challenge A (internal)` stance, SHALL try to invalidate the claim "the plan satisfies <criterion> through <items>". The brief SHALL hold the plan file path, the criterion and the task input, and SHALL NOT hold the parent's rationale. The checks SHALL run as one linked challenge run. Each validated `weakened` or `invalidated` SHALL be recorded with `plan.sh attack`.
@@ -174,7 +181,7 @@ For each item the skill SHALL record whether its conclusion stays in scope, with
 - **THEN** `plan.sh status p` lists `Q6` under found out of scope with that reason
 
 ### Requirement: Ready gate
-`plan.sh ready <plan>` SHALL exit 0 only when `G1` exists and every criterion is `covered` or accepted with `plan.sh accept <plan> <crit-id>`. `accept` takes the user's reason on stdin and saves it as a citable answer file. Otherwise `ready` SHALL exit 1 and print each blocking criterion.
+`plan.sh ready <plan>` SHALL exit 0 only when `G1` exists and every `C` criterion is `covered`, accepted with `plan.sh accept <plan> <crit-id>`, or out of scope. `accept` takes the user's reason on stdin and saves it as a citable answer file. Otherwise `ready` SHALL exit 1 and print each blocking criterion.
 
 #### Scenario: Missing criterion blocks
 - **WHEN** a plan has `G1`, `C1` covered and `C2` missing
@@ -183,6 +190,20 @@ For each item the skill SHALL record whether its conclusion stays in scope, with
 #### Scenario: Accepted criterion passes
 - **WHEN** the user's reason is piped to `plan.sh accept p C2` on that plan
 - **THEN** `plan.sh ready p` exits 0
+
+### Requirement: Out-of-scope criterion resolved
+`plan.sh scope <plan> <crit-id> out <reason>` on a `C` criterion SHALL resolve it at the ready gate, like `accept`, and `plan.sh conformance` SHALL append ` [out of scope: <reason>]` to its line. The last scope record for the criterion SHALL win. `G1` SHALL NOT be scoped out.
+
+#### Scenario: Out-of-scope criterion passes
+- **WHEN** a plan has `G1`, `C1` covered and `C2` missing, and `plan.sh scope p C2 out 'user said out of scope'` runs
+- **THEN** `plan.sh ready p` exits 0, and `plan.sh conformance p` prints `C2 missing items=- <text> [out of scope: user said out of scope]`
+
+### Requirement: Goal must not be invalidated
+`G1` need not be covered, but an `invalidated` attack on it with no `covered` record after it SHALL block `plan.sh ready` until the user accepts `G1` or new research covers it.
+
+#### Scenario: Invalidated goal blocks
+- **WHEN** a plan has `G1` and every `C` criterion covered, and `plan.sh attack p G1 invalidated` runs
+- **THEN** `plan.sh ready p` exits 1 and prints `G1`
 
 ### Requirement: Propose command only when ready
 The skill SHALL print `/opsx:propose <name> -- plan in .opsx/plans/<name>.md` only after `plan.sh ready` passes. When it fails, the skill SHALL print the blocking criteria and the `--continue` command instead.
@@ -234,6 +255,13 @@ Before each spike, the skill SHALL show its plan: the question, the hypothesis, 
 #### Scenario: Spike round trip
 - **WHEN** in a scratch repo `plan.sh spike new p S1` creates a worktree, a file `probe.sh` is written in it, `plan.sh spike exec p S1 -- bash probe.sh` runs, and `plan.sh spike done p S1 --verdict confirmed` runs
 - **THEN** `.opsx/plans/p/spikes/S1/probe.sh` and `result.md` exist, `result.md` records the verdict and the exit code, the worktree path is gone from disk and from `git worktree list`, and `git branch` and `git log` are unchanged
+
+### Requirement: Spike repository changes reported
+`plan.sh spike done` SHALL compare the repository's refs with those recorded at `spike new`, and the worktree's `HEAD` with the spike's base. It SHALL list every ref created, changed or deleted, and a moved `HEAD`, under `## Repository changes` in `result.md`, and warn on stderr. It SHALL NOT undo them.
+
+#### Scenario: Branch made in a spike is reported
+- **WHEN** `plan.sh spike exec p S1 -- git branch evil` runs and then `plan.sh spike done p S1 --verdict inconclusive` runs
+- **THEN** `result.md` lists `ref created: refs/heads/evil` under `## Repository changes`
 
 ### Requirement: Spike exec runs the command
 `plan.sh spike exec <plan> <spike-id> -- <command...>` SHALL run the command without a shell, with the spike worktree as its working directory, under the spike's timeout. It SHALL append the command, its exit code and its output (capped at 64 KiB) to the spike's exec log, and exit with the command's exit code, or 124 on timeout.

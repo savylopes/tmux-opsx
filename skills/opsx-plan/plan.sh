@@ -34,28 +34,35 @@
 #             coverage check).
 # budget      prints budget=<b> used=<u> left=<l>. used = every subagents= of each
 #             linked run's `questions.sh status` (questions and coverage line)
-#             + the charges + the spikes that ran (exec'd or done).
+#             + the charges + one per spike created (each starts a subagent,
+#             also when it is aborted before any exec).
 # estimate    worst case: settle 3*N*R (R defaults to 3), challenge 2*N.
 # fits        exit 0 when <n> <= left, 1 otherwise.
 # uncovered   records an item as not covered, with the reason.
 # continue    adds N (default 40) to the budget, prints the not-covered items
-#             (<item>\t<reason>) and clears them; exit 1 for a missing plan.
+#             (<item>\t<reason>) and clears them, keeping a copy in
+#             uncovered.last (so a session that dies mid-continue loses
+#             nothing); exit 1 for a missing plan.
 # answer      saves the user's answer (stdin, at most 1 MiB, control characters
 #             stripped) as answers/<item>.md and prints its repo-relative path,
 #             citable with questions.sh cite --.
 # criterion add  stores G1 (the goal) or C<n> (an acceptance criterion); text on
 #             stdin. Exit 2 for any other id.
 # cover       records that <item> satisfies <crit> (covered or partial).
-# attack      records a validated attack on <crit>: weakened caps it at partial,
-#             invalidated makes it missing.
+# attack      records a validated attack on <crit>: weakened caps the cover
+#             records made before it at partial, invalidated discards them. A
+#             cover record added after the attack (new research) counts in full.
 # conformance prints one line per criterion:
 #             <crit> covered|partial|missing items=<ids|-> <text>
-# scope       marks an item in or out of scope; out items are listed by status
-#             (out-of-scope) and do not feed the proposal.
+#             with ` [out of scope: <reason>]` appended when it is scoped out.
+# scope       marks an item or a C criterion in or out of scope (the last
+#             record wins); out items are listed by status (out-of-scope) and
+#             do not feed the proposal. G1 cannot be scoped out.
 # accept      the user accepts <crit> as it is; the reason (stdin) is saved as
 #             answers/<crit>.md.
-# ready       exit 0 when G1 exists and every criterion is covered or accepted;
-#             else exit 1 and print `blocking <crit> <state> <text>` per criterion.
+# ready       exit 0 when G1 exists and is not invalidated (unless accepted),
+#             and every C criterion is covered, accepted or scoped out; else
+#             exit 1 and print `blocking <crit> <state> <text>` per criterion.
 #
 # spike new <plan> <id> [--network] [--timeout S]
 #             creates a detached worktree of HEAD (no branch) at
@@ -72,8 +79,11 @@
 # spike done <plan> <id> --verdict confirmed|refuted|inconclusive
 #             copies every added or changed file of the worktree (no symlinks,
 #             at most 1 MiB each) to .opsx/plans/<plan>/spikes/<id>/, writes
-#             result.md (verdict, network, each exec and its exit code, the files)
-#             and removes the worktree (git worktree remove --force, prune).
+#             result.md (verdict, network, each exec and its exit code, the
+#             files, and any ref created, changed or deleted in the repository
+#             or commit made in the worktree since spike new, which is also
+#             warned about on stderr) and removes the worktree (git worktree
+#             remove --force, prune). It does not undo those repository changes.
 # spike abort <plan> <id>
 #             removes the worktree without copying anything.
 #
@@ -278,12 +288,6 @@ cmd_open() {
   printf '%s\n' "$ROOT/.opsx/plans/$1.md"
 }
 
-# spike_ran <spike dir>: true when the spike exec'd or finished.
-spike_ran() {
-  [ -s "$1/execs.tsv" ] && return 0
-  [ "$(awk -F= '$1=="state"{print $2}' "$1/spike.meta" 2>/dev/null)" = "done" ]
-}
-
 # compute_budget: sets B_BUDGET B_USED B_LEFT for $PD.
 B_BUDGET=0; B_USED=0; B_LEFT=0
 compute_budget() {
@@ -301,7 +305,7 @@ compute_budget() {
   done < "$PD/charges"
   for d in "$PD"/spikes/*/; do
     [ -d "$d" ] && [ -f "$d/spike.meta" ] || continue
-    if spike_ran "${d%/}"; then used=$((used + 1)); fi
+    used=$((used + 1))
   done
   B_USED=$used
   B_LEFT=$((B_BUDGET - used))
@@ -317,7 +321,14 @@ cmd_budget() {
 }
 
 # conformance_lines: one line per criterion, in the order they were added.
-# Prints <crit>\t<state>\t<items>\t<text>.
+# Prints <crit>\t<state>\t<invalidated>\t<scope-out reason>\t<items>\t<text>.
+# An attack applies only to the cover records made before it: attacks.tsv
+# keeps the cover.tsv line count at the time of the attack (a row without it
+# applies to every record). A record made after an attack counts in full, so
+# new research can restore a criterion. <invalidated> is 1 when an
+# invalidated attack is in force (no covered record after it); the scope-out
+# reason is `out:<reason>` when the last scope record for the criterion is
+# `out`, else `-`.
 conformance_lines() {
   awk -F'\t' '
     FILENAME == ARGV[1] { if ($1 != "" && !($1 in txt)) { n++; ord[n] = $1 }; txt[$1] = $3; next }
@@ -325,24 +336,32 @@ conformance_lines() {
       if (!($1 in txt)) next
       if (!index("," items[$1] ",", "," $2 ",")) items[$1] = items[$1] (items[$1] == "" ? "" : ",") $2
       # the last record for a (crit, item) pair wins
-      st[$1 SUBSEP $2] = $3
+      st[$1 SUBSEP $2] = $3; ln[$1 SUBSEP $2] = FNR
       next
     }
-    FILENAME == ARGV[3] { if ($2 == "invalidated") inv[$1] = 1; else if ($2 == "weakened") wk[$1] = 1; next }
+    FILENAME == ARGV[3] {
+      cut = ($3 ~ /^[0-9]+$/) ? $3 + 0 : 1e18
+      if ($2 == "invalidated") { inv[$1] = 1; if (cut > icut[$1]) icut[$1] = cut }
+      else if ($2 == "weakened") { wk[$1] = 1; if (cut > wcut[$1]) wcut[$1] = cut }
+      next
+    }
+    FILENAME == ARGV[4] { if ($1 != "") { so[$1] = ($2 == "out") ? $3 : "" }; next }
     END {
       for (i = 1; i <= n; i++) {
         c = ord[i]; state = "missing"; m = split(items[c], it, ",")
         for (j = 1; j <= m; j++) {
-          v = st[c SUBSEP it[j]]
+          k = c SUBSEP it[j]; v = st[k]
+          if (inv[c] && ln[k] <= icut[c]) continue
+          if (wk[c] && ln[k] <= wcut[c] && v == "covered") v = "partial"
           if (v == "covered") state = "covered"
           else if (v == "partial" && state != "covered") state = "partial"
         }
-        if (inv[c]) state = "missing"
-        else if (wk[c] && state == "covered") state = "partial"
-        printf "%s\t%s\t%s\t%s\n", c, state, (items[c] == "" ? "-" : items[c]), txt[c]
+        # read splits on tabs and drops empty fields: "-" means not out.
+        r = (c != "G1" && so[c] != "") ? "out:" so[c] : "-"
+        printf "%s\t%s\t%s\t%s\t%s\t%s\n", c, state, ((inv[c] && state != "covered") ? 1 : 0), r, (items[c] == "" ? "-" : items[c]), txt[c]
       }
     }
-  ' "$PD/criteria.tsv" "$PD/cover.tsv" "$PD/attacks.tsv"
+  ' "$PD/criteria.tsv" "$PD/cover.tsv" "$PD/attacks.tsv" "$PD/scope.tsv"
 }
 
 is_accepted() { grep -qxF "$1" "$PD/accepted"; }
@@ -352,7 +371,7 @@ cmd_status() {
   [ $# -eq 1 ] || die "usage: plan.sh status <plan>"
   plan_dir "$1"
   compute_budget
-  local name=$1 run d id st verdict c state items text
+  local name=$1 run d id st verdict c state inv out items text
   printf 'plan %s\n' "$name"
   printf 'source %s\n' "$(meta_get "$PD" source)"
   printf 'file .opsx/plans/%s.md\n' "$name"
@@ -366,8 +385,9 @@ cmd_status() {
     verdict=$(awk -F= '$1=="verdict"{print $2}' "$d/spike.meta")
     printf 'spike %s %s verdict=%s\n' "$id" "${st:-open}" "${verdict:--}"
   done
-  while IFS=$'\t' read -r c state items text; do
+  while IFS=$'\t' read -r c state inv out items text; do
     if is_accepted "$c"; then state="$state accepted"; fi
+    if [ "$out" != - ]; then state="$state out-of-scope"; fi
     printf 'criterion %s %s items=%s %s\n' "$c" "$state" "$items" "$text"
   done < <(conformance_lines)
   awk -F'\t' '$1 != "" { r[$1] = $2; if (!($1 in seen)) { seen[$1] = 1; o[++n] = $1 } } END { for (i = 1; i <= n; i++) printf "not-covered %s %s\n", o[i], r[o[i]] }' "$PD/uncovered.tsv"
@@ -451,6 +471,11 @@ cmd_continue() {
   b=$(meta_get "$PD" budget)
   meta_set "$PD" budget $((b + add))
   awk -F'\t' '$1 != "" { r[$1] = $2; if (!($1 in seen)) { seen[$1] = 1; o[++n] = $1 } } END { for (i = 1; i <= n; i++) printf "%s\t%s\n", o[i], r[o[i]] }' "$PD/uncovered.tsv"
+  # Keep the list until the research has recorded what is still not covered.
+  if [ -s "$PD/uncovered.tsv" ]; then
+    [ ! -L "$PD/uncovered.last" ] || die "$PD/uncovered.last is a symlink."
+    cp "$PD/uncovered.tsv" "$PD/uncovered.last"
+  fi
   : > "$PD/uncovered.tsv"
 }
 
@@ -512,16 +537,21 @@ cmd_attack() {
   case "$3" in weakened|invalidated) ;; *) die "attack: verdict must be weakened or invalidated." ;; esac
   plan_dir "$1"
   have_crit "$2" || die "no criterion $2 in plan $1."
-  printf '%s\t%s\n' "$2" "$3" >> "$PD/attacks.tsv"
+  # The attack applies to the cover records made so far (see conformance_lines).
+  printf '%s\t%s\t%s\n' "$2" "$3" "$(wc -l < "$PD/cover.tsv" | tr -d ' ')" >> "$PD/attacks.tsv"
 }
 
 cmd_conformance() {
   split_args "$@"; set -- "${ARGS[@]+"${ARGS[@]}"}"
   [ $# -eq 1 ] || die "usage: plan.sh conformance <plan>"
   plan_dir "$1"
-  local c state items text
-  while IFS=$'\t' read -r c state items text; do
-    printf '%s %s items=%s %s\n' "$c" "$state" "$items" "$text"
+  local c state inv out items text
+  while IFS=$'\t' read -r c state inv out items text; do
+    if [ "$out" != - ]; then
+      printf '%s %s items=%s %s [out of scope: %s]\n' "$c" "$state" "$items" "$text" "${out#out:}"
+    else
+      printf '%s %s items=%s %s\n' "$c" "$state" "$items" "$text"
+    fi
   done < <(conformance_lines)
 }
 
@@ -532,6 +562,7 @@ cmd_scope() {
   case "$3" in in|out) ;; *) die "scope: must be in or out." ;; esac
   local reason
   reason=$(one_line "$4"); [ -n "$reason" ] || die "scope: a reason is required."
+  [ "$2" != G1 ] || [ "$3" != out ] || die "scope: the goal G1 cannot be out of scope (accept it or research more)."
   plan_dir "$1"
   printf '%s\t%s\t%s\n' "$2" "$3" "${reason:0:500}" >> "$PD/scope.tsv"
 }
@@ -547,14 +578,21 @@ cmd_accept() {
 }
 
 # ready_check: prints the blocking criteria; returns 0 when ready.
-# G1 is the goal: it only has to exist; coverage is required of the C criteria.
+# A C criterion passes when covered, accepted or scoped out. G1, the goal, has
+# to exist and blocks only while an invalidated attack is in force on it (and
+# it is not accepted): it need not be covered itself.
 ready_check() {
-  local c state items text bad=0
+  local c state inv out items text bad=0
   if ! have_crit G1; then printf 'blocking G1 missing (no goal recorded)\n'; bad=1; fi
-  while IFS=$'\t' read -r c state items text; do
-    [ "$c" = G1 ] && continue
-    [ "$state" = covered ] && continue
+  while IFS=$'\t' read -r c state inv out items text; do
     is_accepted "$c" && continue
+    if [ "$c" = G1 ]; then
+      [ "$inv" = 1 ] || continue
+      printf 'blocking G1 %s (goal invalidated) %s\n' "$state" "$text"
+      bad=1; continue
+    fi
+    [ "$state" = covered ] && continue
+    [ "$out" != - ] && continue
     printf 'blocking %s %s %s\n' "$c" "$state" "$text"
     bad=1
   done < <(conformance_lines)
@@ -636,6 +674,7 @@ spike_new() {
   git -C "$ROOT" worktree add --detach -q "$wt" HEAD >/dev/null 2>&1 || die "git worktree add failed for $wt."
   mkdir -p "$PD/spikes/$id"
   : > "$PD/spikes/$id/exec.log"; : > "$PD/spikes/$id/execs.tsv"
+  repo_refs > "$PD/spikes/$id/refs.before"
   printf 'state=open\nworktree=%s\nnetwork=%s\ntimeout=%s\ncreated=%s\nhead=%s\n' \
     "$wt" "$net" "$to" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$(git -C "$ROOT" rev-parse HEAD)" > "$PD/spikes/$id/spike.meta"
   printf '%s\n' "$wt"
@@ -693,6 +732,12 @@ spike_exec() {
   exit "$rc"
 }
 
+# repo_refs: every ref of the repository (<ref> <object>, sorted), so spike
+# done can report the branches, tags and commits a spike made.
+repo_refs() {
+  git -C "$ROOT" for-each-ref --format='%(refname) %(objectname)' 2>/dev/null | LC_ALL=C sort || true
+}
+
 remove_worktree() {
   local wt=$1
   git -C "$ROOT" worktree remove --force "$wt" >/dev/null 2>&1 || true
@@ -725,16 +770,35 @@ spike_done() {
       *D*) deleted+=("$path"); continue ;;
     esac
     case "/$path/" in */../*|*/./*|*/.git/*) skipped+=("$path (unsafe path)"); continue ;; esac
-    case "$path" in result.md|exec.log|execs.tsv|spike.meta) skipped+=("$path (reserved name)"); continue ;; esac
+    case "${path%%/*}" in result.md|exec.log|execs.tsv|spike.meta|refs.before|*.tmp) skipped+=("$path (reserved name)"); continue ;; esac
     if [ -L "$wt/$path" ]; then skipped+=("$path (symlink)"); continue; fi
     [ -f "$wt/$path" ] || { skipped+=("$path (not a regular file)"); continue; }
     size=$(wc -c < "$wt/$path")
     if [ "$size" -gt "$COPY_MAX" ]; then skipped+=("$path (over $COPY_MAX bytes)"); continue; fi
-    mkdir -p "$SD/$(dirname -- "$path")"
-    cp -P -- "$wt/$path" "$SD/$path"
-    copied+=("$path")
+    if mkdir -p "$SD/$(dirname -- "$path")" 2>/dev/null && cp -P -- "$wt/$path" "$SD/$path" 2>/dev/null; then
+      copied+=("$path")
+    else
+      skipped+=("$path (copy failed)")
+    fi
   done < <(git -C "$wt" status --porcelain=v1 -z --untracked-files=all)
-  local f
+  # Repository changes the spike made: refs created, changed or deleted, and
+  # commits in the worktree. Reported, not undone.
+  local f repo_changes=() wthead line
+  if [ -f "$SD/refs.before" ]; then
+    while IFS= read -r line; do
+      [ -n "$line" ] && repo_changes+=("$line")
+    done < <(repo_refs | LC_ALL=C comm -3 "$SD/refs.before" - 2>/dev/null \
+      | awk -F'\t' '$1 != "" { split($1, a, " "); b[a[1]] = a[2]; seen[a[1]] = 1 }
+                    $2 != "" { split($2, a, " "); n[a[1]] = a[2]; seen[a[1]] = 1 }
+                    END { for (r in seen) { if (!(r in b)) print "ref created: " r " " n[r]; else if (!(r in n)) print "ref deleted: " r; else print "ref changed: " r " " b[r] " -> " n[r] } }' \
+      | LC_ALL=C sort || true)
+  else
+    repo_changes+=("refs not checked (spike opened before refs.before was recorded)")
+  fi
+  wthead=$(git -C "$wt" rev-parse -q --verify HEAD 2>/dev/null || true)
+  if [ -n "$wthead" ] && [ "$wthead" != "$(spike_get head)" ]; then
+    repo_changes+=("worktree HEAD moved: $(spike_get head) -> $wthead (a commit or checkout in the spike)")
+  fi
   {
     printf '# Spike %s\n\n' "$id"
     printf 'verdict: %s\n' "$verdict"
@@ -752,12 +816,23 @@ spike_done() {
     if [ "${#copied[@]}" -gt 0 ]; then for f in "${copied[@]}"; do printf -- '- %s\n' "$(one_line "$f")"; done; else printf -- '- none\n'; fi
     if [ "${#skipped[@]}" -gt 0 ]; then printf '\nNot copied:\n'; for f in "${skipped[@]}"; do printf -- '- %s\n' "$(one_line "$f")"; done; fi
     if [ "${#deleted[@]}" -gt 0 ]; then printf '\nDeleted in the worktree:\n'; for f in "${deleted[@]}"; do printf -- '- %s\n' "$(one_line "$f")"; done; fi
+    printf '\n## Repository changes\n\n'
+    if [ "${#repo_changes[@]}" -gt 0 ]; then
+      printf 'WARNING: a spike must not create a branch or a commit. Review and undo these by hand:\n'
+      for f in "${repo_changes[@]}"; do printf -- '- %s\n' "$(one_line "$f")"; done
+    else
+      printf -- '- none\n'
+    fi
     printf '\nExec log: exec.log\n'
   } > "$SD/result.md.tmp"
   mv -f "$SD/result.md.tmp" "$SD/result.md"
   spike_set verdict "$verdict"
   spike_set state "done"
   remove_worktree "$wt"
+  if [ "${#repo_changes[@]}" -gt 0 ]; then
+    printf 'plan: spike %s changed the repository (see result.md, ## Repository changes):\n' "$id" >&2
+    for f in "${repo_changes[@]}"; do printf '  %s\n' "$(one_line "$f")" >&2; done
+  fi
   printf '%s\n' "${SD#"$ROOT"/}/result.md"
 }
 

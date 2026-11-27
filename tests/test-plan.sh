@@ -128,6 +128,16 @@ ok "Invalidated criterion: C1 missing" '(cd "$R" && "$P" conformance cp) | grep 
 ok "weakened caps a covered criterion at partial" '(cd "$R" && "$P" conformance wk) | grep -q "^C1 partial items=Q1 "'
 (cd "$R" && "$P" cover cp C9 Q1 covered >/dev/null 2>&1); rc=$?
 ok "cover of an unknown criterion refused" '[ $rc -ne 0 ]'
+# Review F1: an attack applies only to the cover records made before it.
+(cd "$R" && "$P" new ra --source text:ra >/dev/null && printf 'goal' | "$P" criterion add ra G1 text && printf 'one' | "$P" criterion add ra C1 text && "$P" cover ra C1 Q1 covered && "$P" attack ra C1 invalidated && "$P" uncovered ra C1 'research more' && "$P" continue ra --budget 20 >/dev/null)
+ok "Invalidated criterion: C1 still missing before new research" '(cd "$R" && "$P" conformance ra) | grep -q "^C1 missing items=Q1 "'
+(cd "$R" && "$P" cover ra C1 Q9 covered)
+ok "Covered after an attack restores the criterion: C1 covered, ready exits 0" '(cd "$R" && "$P" conformance ra) | grep -q "^C1 covered items=Q1,Q9 " && (cd "$R" && "$P" ready ra >/dev/null)'
+(cd "$R" && "$P" attack ra C1 invalidated)
+ok "A second attack after the restore makes C1 missing again" '(cd "$R" && "$P" conformance ra) | grep -q "^C1 missing " && ! (cd "$R" && "$P" ready ra >/dev/null)'
+(cd "$R" && "$P" cover ra C1 Q10 partial)
+ok "partial after an invalidated attack gives partial" '(cd "$R" && "$P" conformance ra) | grep -q "^C1 partial "'
+ok "continue keeps a copy of the not-covered list in uncovered.last" 'grep -qx "C1	research more" "$R/.opsx/plans/ra/uncovered.last"'
 
 # ---------------------------------------------------------------- 2.2 scope, accept, ready
 (cd "$R" && "$P" scope p Q6 out 'billing is out of scope in MED-43'); rc=$?
@@ -145,6 +155,27 @@ ok "Accepted criterion passes with an uncovered goal G1: ready exits 0" '[ $rc -
 (cd "$R" && "$P" new nog --source text:nog >/dev/null && printf 'one' | "$P" criterion add nog C1 text && "$P" cover nog C1 Q1 covered)
 out=$(cd "$R" && "$P" ready nog); rc=$?
 ok "ready without G1 exits 1" '[ $rc -eq 1 ] && printf "%s" "$out" | grep -q G1'
+# Review F2: a criterion the user puts out of scope resolves it at the gate.
+(cd "$R" && "$P" new rs --source text:rs >/dev/null && printf 'goal' | "$P" criterion add rs G1 text && printf 'one' | "$P" criterion add rs C1 text && printf 'two' | "$P" criterion add rs C2 text && "$P" cover rs C1 Q1 covered)
+(cd "$R" && "$P" scope rs C2 out 'user said out of scope'); rc=$?
+out=$(cd "$R" && "$P" ready rs); rc2=$?
+ok "Out-of-scope criterion passes: ready exits 0" '[ $rc -eq 0 ] && [ $rc2 -eq 0 ] && ! printf "%s" "$out" | grep -q blocking'
+ok "Out-of-scope criterion: conformance shows the reason" '(cd "$R" && "$P" conformance rs) | grep -qx "C2 missing items=- two \[out of scope: user said out of scope\]" && (cd "$R" && "$P" conformance rs) | grep -qx "C1 covered items=Q1 one"'
+ok "Out-of-scope criterion: status marks it" '(cd "$R" && "$P" status rs) | grep -qx "criterion C2 missing out-of-scope items=- two"'
+(cd "$R" && "$P" scope rs C2 in 'back in scope')
+ok "scope in after out blocks the criterion again" '! (cd "$R" && "$P" ready rs >/dev/null)'
+(cd "$R" && "$P" scope rs G1 out 'x' >/dev/null 2>&1); rc=$?
+ok "G1 cannot be scoped out" '[ $rc -eq 2 ]'
+# Review F5: an invalidated goal blocks the gate until accepted or restored.
+(cd "$R" && "$P" new rv --source text:rv >/dev/null && printf 'goal' | "$P" criterion add rv G1 text && printf 'one' | "$P" criterion add rv C1 text && "$P" cover rv C1 Q1 covered && "$P" attack rv G1 invalidated)
+out=$(cd "$R" && "$P" ready rv); rc=$?
+ok "Invalidated goal blocks: ready exits 1 and prints G1" '[ $rc -eq 1 ] && printf "%s" "$out" | grep -q "^blocking G1 " && ! printf "%s" "$out" | grep -q C1'
+(cd "$R" && "$P" attack rv G1 weakened)
+ok "weakened goal alone does not unblock an invalidated goal" '! (cd "$R" && "$P" ready rv >/dev/null)'
+(cd "$R" && printf 'The PO keeps the goal.' | "$P" accept rv G1 >/dev/null)
+ok "accepted invalidated goal passes" '(cd "$R" && "$P" ready rv >/dev/null)'
+(cd "$R" && "$P" new rw --source text:rw >/dev/null && printf 'goal' | "$P" criterion add rw G1 text && printf 'one' | "$P" criterion add rw C1 text && "$P" cover rw C1 Q1 covered && "$P" attack rw G1 invalidated && "$P" cover rw G1 Q2 covered)
+ok "covered goal after its attack passes" '(cd "$R" && "$P" ready rw >/dev/null)'
 
 # ---------------------------------------------------------------- 3.1 / 3.2 spikes
 R2=$(newrepo r2)
@@ -188,6 +219,22 @@ ok "spike timeout over 600 refused" '[ $rc -eq 2 ] && [ ! -e "$SROOT/r2-t-S2" ]'
 ok "unsafe spike id refused" '[ $rc -eq 2 ]'
 (cd "$R2" && "$P" new n --source text:n >/dev/null && "$P" spike new n S1 --network >/dev/null && "$P" spike exec n S1 -- true >/dev/null)
 ok "--network spike logs network: on" 'grep -q "^network: on" "$R2/.opsx/plans/n/spikes/S1/exec.log"'
+# Review F4: refs and commits a spike makes are reported in result.md.
+(cd "$R2" && "$P" new rf --source text:rf >/dev/null && "$P" spike new rf S1 >/dev/null)
+wtf=$SROOT/r2-rf-S1
+(cd "$R2" && "$P" spike exec rf S1 -- git branch spike-evil >/dev/null)
+(cd "$R2" && "$P" spike exec rf S1 -- git -c user.email=t@t -c user.name=t commit -q --allow-empty -m spike >/dev/null)
+mkdir -p "$wtf/spike.meta"; printf 'x\n' > "$wtf/spike.meta/x"; printf 'y\n' > "$wtf/kept.txt"
+(cd "$R2" && "$P" spike "done" rf S1 --verdict inconclusive >/dev/null 2>"$SP/rf.err"); rc=$?
+RF=$R2/.opsx/plans/rf/spikes/S1/result.md
+ok "spike done reports a branch created during the spike" '[ $rc -eq 0 ] && grep -q "^- ref created: refs/heads/spike-evil " "$RF" && grep -q "spike-evil" "$SP/rf.err"'
+ok "spike done reports a commit made in the worktree" 'grep -q "^- worktree HEAD moved: " "$RF"'
+ok "spike done skips a path under a reserved name, copies the rest, removes the worktree" 'grep -q "spike.meta/x (reserved name)" "$RF" && [ -f "$R2/.opsx/plans/rf/spikes/S1/kept.txt" ] && [ ! -e "$wtf" ] && grep -q "^state=done" "$R2/.opsx/plans/rf/spikes/S1/spike.meta"'
+ok "a clean spike reports no repository changes" 'sed -n "/^## Repository changes/,/^Exec log/p" "$R2/.opsx/plans/p/spikes/S1/result.md" | grep -qx -- "- none"'
+git -C "$R2" branch -q -D spike-evil
+# Review F8: an aborted spike still costs its subagent.
+(cd "$R2" && "$P" new rb --source text:rb >/dev/null && "$P" spike new rb S1 >/dev/null && "$P" spike abort rb S1)
+ok "an aborted spike without exec counts in the budget" '(cd "$R2" && "$P" budget rb) | grep -qx "budget=40 used=1 left=39"'
 if unshare --user --net true 2>/dev/null; then
   (cd "$R2" && "$P" spike exec t S1 -- true >/dev/null 2>&1)
   (cd "$R2" && "$P" new u --source text:u >/dev/null && "$P" spike new u S1 >/dev/null)
