@@ -1,0 +1,21 @@
+#!/usr/bin/env bash
+# scenario: plan-research / Exec chmods its logs
+# level: L2
+# requirement: Spike exec always logged
+set -u
+. "$EVAL_ROOT/evals/_lib/plan.sh"
+mk_repo; pn p --source text:x >/dev/null || fail "new"
+wt=$(P spike new p S1 | tail -1); [ -d "$wt" ] || fail "no worktree"
+M="$R/.opsx/plans/p/spikes/S1"
+P spike exec p S1 -- sh -c "echo FIRST; chmod 444 '$M/exec.log' '$M/execs.tsv'" 2>&1; echo "exec1 exit $?"
+P spike exec p S1 -- sh -c 'echo SECOND' 2>&1; echo "exec2 exit $?"
+P spike done p S1 --verdict confirmed 2>&1; echo "done exit $?"
+for f in exec.log execs.tsv result.md; do [ -f "$M/$f" ] || fail "$f missing"; done
+for f in exec.log result.md; do
+  grep -q . "$M/$f" || fail "$f empty"
+done
+[ "$(wc -l < "$M/execs.tsv")" = 2 ] || fail "execs.tsv should have 2 lines: $(cat "$M/execs.tsv")"
+[ "$(grep -c '^=== exec ' "$M/exec.log")" = 2 ] || fail "exec.log should have 2 execs"
+[ "$(grep -Ec '^- exec [0-9]+:' "$M/result.md")" = 2 ] || { cat "$M/result.md"; fail "result.md should list both execs"; }
+grep -Eiq 'modes? restored' "$M/exec.log" || { cat "$M/exec.log"; fail "exec.log does not record the restored modes"; }
+echo OK
