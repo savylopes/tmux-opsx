@@ -59,7 +59,8 @@
 #             record wins); out items are listed by status (out-of-scope) and
 #             do not feed the proposal. G1 cannot be scoped out.
 # accept      the user accepts <crit> as it is; the reason (stdin) is saved as
-#             answers/<crit>.md.
+#             answers/<crit>.accept.md (apart from answer's answers/<item>.md)
+#             and its repo-relative path printed.
 # ready       exit 0 when G1 exists and is not invalidated (unless accepted),
 #             and every C criterion is covered, accepted or scoped out; else
 #             exit 1 and print `blocking <crit> <state> <text>` per criterion.
@@ -77,15 +78,17 @@
 #             network state, the output (capped at 64 KiB) and the exit code to
 #             spikes/<id>/exec.log; exits with the command's code, 124 on timeout.
 # spike done <plan> <id> --verdict confirmed|refuted|inconclusive
-#             copies every added or changed file of the worktree (no symlinks,
-#             at most 1 MiB each) to .opsx/plans/<plan>/spikes/<id>/, writes
+#             copies every added or changed file of the worktree, git-ignored
+#             ones included (no symlinks, at most 1 MiB each; a file left out
+#             is listed under "Not copied") to .opsx/plans/<plan>/spikes/<id>/, writes
 #             result.md (verdict, network, each exec and its exit code, the
 #             files, and any ref created, changed or deleted in the repository
 #             or commit made in the worktree since spike new, which is also
 #             warned about on stderr) and removes the worktree (git worktree
 #             remove --force, prune). It does not undo those repository changes.
 # spike abort <plan> <id>
-#             removes the worktree without copying anything.
+#             removes the worktree without copying anything. A worktree that
+#             is already gone is pruned, so the spike can still be closed.
 #
 # Exit status: 0 ok, 1 check failed (fits, ready, open, continue on a missing
 # plan), 2 usage or input error.
@@ -484,7 +487,7 @@ cmd_continue() {
 # ---------------------------------------------------------------------------
 # answers, criteria, conformance, scope, ready
 
-# save_answer <id>: stdin to answers/<id>.md; prints the repo-relative path.
+# save_answer <name>: stdin to answers/<name>.md; prints the repo-relative path.
 save_answer() {
   local id=$1
   read_stdin_text
@@ -566,6 +569,7 @@ cmd_scope() {
   reason=$(one_line "$4"); [ -n "$reason" ] || die "scope: a reason is required."
   [ "$2" != G1 ] || [ "$3" != out ] || die "scope: the goal G1 cannot be out of scope (accept it or research more)."
   plan_dir "$1"
+  if [[ $2 =~ $CRIT_RE ]]; then have_crit "$2" || die "no criterion $2 in plan $1."; fi
   printf '%s\t%s\t%s\n' "$2" "$3" "${reason:0:500}" >> "$PD/scope.tsv"
 }
 
@@ -575,7 +579,8 @@ cmd_accept() {
   check_crit "$2"
   plan_dir "$1"
   have_crit "$2" || die "no criterion $2 in plan $1."
-  save_answer "$2"
+  # <crit>.accept: '.' is outside ITEM_RE, so answer <item> never overwrites it.
+  save_answer "$2.accept"
   grep -qxF "$2" "$PD/accepted" || printf '%s\n' "$2" >> "$PD/accepted"
 }
 
@@ -637,14 +642,17 @@ spike_set() {
     "$SD/spike.meta" > "$SD/spike.meta.tmp" && mv "$SD/spike.meta.tmp" "$SD/spike.meta"
 }
 
-# open_worktree: the spike's worktree, checked to be open and under the spikes root.
+# open_worktree [--may-be-missing]: the spike's worktree, checked to be open and
+# under the spikes root. With --may-be-missing (abort) a vanished worktree is
+# still returned, so the spike can be closed and git's record pruned.
 open_worktree() {
   local wt sroot
   [ "$(spike_get state)" = open ] || die "spike $(basename -- "$SD") is $(spike_get state), not open."
   wt=$(spike_get worktree)
   sroot=$(canon "$(spikes_root)")
-  case "$(canon "$wt")" in "$sroot"/*) ;; *) die "spike worktree $wt is not under $sroot." ;; esac
-  [ -d "$wt" ] && [ -f "$wt/.git" ] || die "spike worktree $wt is missing."
+  case "$(canon "$wt")" in "$sroot"/?*) ;; *) die "spike worktree $wt is not under $sroot." ;; esac
+  if [ "${1:-}" = --may-be-missing ] && [ ! -e "$wt" ]; then printf '%s' "$wt"; return 0; fi
+  [ -d "$wt" ] && [ -f "$wt/.git" ] || die "spike worktree $wt is missing (plan.sh spike abort $(basename -- "$PD") $(basename -- "$SD") closes the spike)."
   printf '%s' "$wt"
 }
 
@@ -762,7 +770,9 @@ spike_done() {
   spike_dir "$plan" "$id"
   local wt entry st path copied=() skipped=() deleted=() size
   wt=$(open_worktree)
-  # Added, changed and untracked files (NUL-separated, no rename pairs).
+  # Added, changed, untracked and git-ignored files (NUL-separated, no rename
+  # pairs; -uall lists each file inside an untracked or ignored directory). The
+  # worktree starts as a clean checkout, so every ignored file is the spike's.
   while IFS= read -r -d '' entry; do
     st=${entry:0:2}; path=${entry:3}
     case "$st" in
@@ -782,7 +792,7 @@ spike_done() {
     else
       skipped+=("$path (copy failed)")
     fi
-  done < <(git -C "$wt" status --porcelain=v1 -z --untracked-files=all)
+  done < <(git -C "$wt" status --porcelain=v1 -z --untracked-files=all --ignored)
   # Repository changes the spike made: refs created, changed or deleted, and
   # commits in the worktree. Reported, not undone.
   local f repo_changes=() wthead line
@@ -842,7 +852,7 @@ spike_abort() {
   [ $# -eq 2 ] || die "usage: plan.sh spike abort <plan> <id>"
   spike_dir "$1" "$2"
   local wt
-  wt=$(open_worktree)
+  wt=$(open_worktree --may-be-missing)
   spike_set state aborted
   remove_worktree "$wt"
 }

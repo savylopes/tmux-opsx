@@ -14,16 +14,20 @@
 #                     where <plan.sh> is an absolute path (one plain word, or
 #                     printf %q escapes) that resolves to the plan.sh next to this
 #                     guard (install.sh puts both in the same directory), and the
-#                     command holds none of ; & | ` $ < > and no newline or CR.
-#                     plan.sh runs the argv without a shell, in the worktree,
-#                     under the spike's timeout and network rule.
+#                     command holds none of ; & | ` $ < > ( ) { } [ ] * ? ~ !
+#                     and no newline or CR (no operator, substitution,
+#                     redirection, glob, brace or tilde expansion; quotes and
+#                     backslash escapes stay allowed). The argv after -- is
+#                     not restricted: plan.sh runs it without a shell, in the
+#                     worktree, under the spike's timeout and network rule.
 # Everything else, and a payload that cannot be parsed, is denied with exit 2
 # and a reason on stderr, which Claude Code shows the subagent and blocks the
 # tool call.
 #
-# Known gap (README): a script the spike runs through exec (bash probe.sh) can
-# still write outside the worktree; the user's approval of the spike plan and
-# the timeout are the controls there.
+# Known gap (README): whatever exec runs (a script such as bash probe.sh, or any
+# other argv, e.g. git push) can still write or act outside the worktree; the
+# user's approval of the spike plan, the timeout and the network rule are the
+# controls there.
 set -u
 
 deny() { printf 'spike-guard: %s; ops-spike may only write inside its spike worktree and run plan.sh spike exec\n' "$1" >&2; exit 2; }
@@ -78,7 +82,7 @@ case $tool in
       *$'\n'*|*$'\r'*) deny "multi-line command" ;;
     esac
     case $cmd in
-      *';'*|*'&'*|*'|'*|*'`'*|*'$'*|*'<'*|*'>'*) deny "shell metacharacter in the command: ${cmd:0:200}" ;;
+      *[';&|`$<>(){}*?~!']*|*'['*|*']'*) deny "shell metacharacter in the command: ${cmd:0:200}" ;;
     esac
     word='([A-Za-z0-9_./:+@,=%-]|\\[[:print:]])+'
     id='[A-Za-z0-9-]+'

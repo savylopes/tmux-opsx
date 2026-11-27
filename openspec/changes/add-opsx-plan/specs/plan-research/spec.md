@@ -251,7 +251,7 @@ Before each spike, the skill SHALL show its plan: the question, the hypothesis, 
 - **THEN** it exits non-zero and creates no worktree
 
 ### Requirement: Spike results kept, worktree removed
-`plan.sh spike done <plan> <spike-id> --verdict confirmed|refuted|inconclusive` SHALL copy every file the spike added or changed, and its exec log, to `.opsx/plans/<plan>/spikes/<spike-id>/`, write `result.md` there, and remove the worktree. `plan.sh spike abort` SHALL remove the worktree without copying. A spike SHALL NOT create a branch or a commit.
+`plan.sh spike done <plan> <spike-id> --verdict confirmed|refuted|inconclusive` SHALL copy every file the spike added or changed, git-ignored files included, and its exec log, to `.opsx/plans/<plan>/spikes/<spike-id>/`, write `result.md` there, and remove the worktree. `plan.sh spike abort` SHALL remove the worktree without copying. A spike SHALL NOT create a branch or a commit.
 
 #### Scenario: Spike round trip
 - **WHEN** in a scratch repo `plan.sh spike new p S1` creates a worktree, a file `probe.sh` is written in it, `plan.sh spike exec p S1 -- bash probe.sh` runs, and `plan.sh spike done p S1 --verdict confirmed` runs
@@ -290,7 +290,7 @@ The repo SHALL ship `skills/opsx-plan/spike-guard.sh`, a `PreToolUse` hook for `
 - **THEN** it allows the call
 
 ### Requirement: Spike guard Bash rule
-`spike-guard.sh` SHALL allow a `Bash` call only for one command that starts with the installed `plan.sh` (by absolute path) followed by `spike exec`, with no shell metacharacters anywhere in the command.
+`spike-guard.sh` SHALL allow a `Bash` call only for one command that starts with the installed `plan.sh` (by absolute path) followed by `spike exec`, with none of the shell metacharacters `;` `&` `|` `` ` `` `$` `<` `>` `(` `)` `{` `}` `[` `]` `*` `?` `~` `!` and no line break anywhere in the command. The argv after `--` is not otherwise restricted.
 
 #### Scenario: Other Bash denied
 - **WHEN** `spike-guard.sh` receives `Bash` with `git push origin main`, or with `<plan.sh> spike exec p S1 -- true; rm -rf ~`

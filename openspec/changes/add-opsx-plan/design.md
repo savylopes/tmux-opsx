@@ -54,7 +54,7 @@ Before each run the skill calls `plan.sh fits <plan> <estimate>`. When that fail
 - **Why:** budgets that overrun are the main risk the user named. A worst-case check means the cap is never exceeded, even though it leaves some budget unused.
 
 ### D4. Spike evidence is an ordinary file
-`spike done` copies the files into `.opsx/plans/<plan>/spikes/<id>/`, inside the repository and outside the worktree. The spike's output and `result.md` are therefore citable with the existing `questions.sh cite --`, and challengers can attack a spike's answer like any other. User answers work the same way (`answers/<id>.md`).
+`spike done` copies the files into `.opsx/plans/<plan>/spikes/<id>/`, inside the repository and outside the worktree. The spike's output and `result.md` are therefore citable with the existing `questions.sh cite --`, and challengers can attack a spike's answer like any other. User answers work the same way (`answers/<id>.md`; an accept reason is `answers/<crit>.accept.md`).
 - **Why:** no new evidence kind is needed, so ops-researcher and question-research stay unchanged.
 - **Alternative:** add `spike:` and `user:` evidence kinds to `questions.sh`. Rejected: they would change a 37-requirement capability for no gain.
 
@@ -69,7 +69,7 @@ Before each run the skill calls `plan.sh fits <plan> <estimate>`. When that fail
    The arguments after `--` reach `exec` as an argv, and exec runs them without a shell. A spike that needs a pipeline writes a script file and execs `bash script.sh`, which runs inside the worktree under the timeout and network rule.
 5. No commit or push. The worktree is detached, and `spike done` removes it.
 - **Why:** the whole layering mirrors the `monitor-guard.sh` pattern that already works in production.
-- **Known gap:** the guard cannot stop `bash script.sh` from writing outside the worktree once it runs. The approval (the user sees the planned files and command) and the timeout are the controls there. This is stated in the README.
+- **Known gap:** the guard cannot stop `bash script.sh`, or any other argv after `--`, from writing or acting outside the worktree once it runs. The approval (the user sees the planned files and command) and the timeout are the controls there. This is stated in the README.
 
 ### D6. Spike state lives outside the repository
 Worktrees go to `${XDG_STATE_HOME:-~/.local/state}/tmux-opsx/spikes/<project>-<plan>-<id>/`, where `<project>` is the basename of the main checkout. The guard trusts only paths under that directory that `git worktree list` of some repository reports. In practice the guard checks for a `.git` file inside the candidate directory under the spikes root, which keeps it fast and needs no repository argument.

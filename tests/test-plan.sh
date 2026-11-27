@@ -146,9 +146,12 @@ ok "Out-of-scope item set aside: status lists Q6 with the reason" '[ $rc -eq 0 ]
 out=$(cd "$R" && "$P" ready rd); rc=$?
 ok "Missing criterion blocks: ready exits 1 and prints C2" '[ $rc -eq 1 ] && printf "%s" "$out" | grep -q "C2" && ! printf "%s" "$out" | grep -q "C1"'
 out=$(cd "$R" && printf 'Out of this release, agreed with the PO.' | "$P" accept rd C2); rc=$?
-ok "accept saves the reason as a citable answer file" '[ $rc -eq 0 ] && [ "$out" = ".opsx/plans/rd/answers/C2.md" ] && (cd "$R" && "$Q" cite -- "$out" 1 "agreed with the PO.")'
+ok "accept saves the reason as a citable answer file" '[ $rc -eq 0 ] && [ "$out" = ".opsx/plans/rd/answers/C2.accept.md" ] && (cd "$R" && "$Q" cite -- "$out" 1 "agreed with the PO.")'
 (cd "$R" && "$P" ready rd >/dev/null); rc=$?
 ok "Accepted criterion passes: ready exits 0" '[ $rc -eq 0 ]'
+# Review F5 (round 3): answer <item> and accept <crit> do not share a file.
+ans=$(cd "$R" && printf 'An answer to item C2.' | "$P" answer rd C2)
+ok "answer C2 does not overwrite the accept reason of C2" '[ "$ans" = ".opsx/plans/rd/answers/C2.md" ] && grep -q "agreed with the PO" "$R/.opsx/plans/rd/answers/C2.accept.md" && grep -q "An answer to item C2" "$R/.opsx/plans/rd/answers/C2.md"'
 (cd "$R" && "$P" new rg --source text:rg >/dev/null && printf 'goal' | "$P" criterion add rg G1 text && printf 'one' | "$P" criterion add rg C1 text && printf 'two' | "$P" criterion add rg C2 text && "$P" cover rg C1 Q1 covered && printf 'Agreed with the PO.' | "$P" accept rg C2 >/dev/null)
 out=$(cd "$R" && "$P" ready rg); rc=$?
 ok "Accepted criterion passes with an uncovered goal G1: ready exits 0" '[ $rc -eq 0 ] && ! printf "%s" "$out" | grep -q blocking'
@@ -166,6 +169,9 @@ ok "Out-of-scope criterion: status marks it" '(cd "$R" && "$P" status rs) | grep
 ok "scope in after out blocks the criterion again" '! (cd "$R" && "$P" ready rs >/dev/null)'
 (cd "$R" && "$P" scope rs G1 out 'x' >/dev/null 2>&1); rc=$?
 ok "G1 cannot be scoped out" '[ $rc -eq 2 ]'
+# Review F3 (round 3): scope on a criterion id that does not exist is refused.
+(cd "$R" && "$P" scope rs C9 out 'typo' >/dev/null 2>&1); rc=$?
+ok "scope of an unknown criterion C9 refused, not recorded" '[ $rc -eq 2 ] && ! grep -q "^C9" "$R/.opsx/plans/rs/scope.tsv" && ! (cd "$R" && "$P" status rs) | grep -q C9'
 # Review F5: an invalidated goal blocks the gate until accepted or restored.
 (cd "$R" && "$P" new rv --source text:rv >/dev/null && printf 'goal' | "$P" criterion add rv G1 text && printf 'one' | "$P" criterion add rv C1 text && "$P" cover rv C1 Q1 covered && "$P" attack rv G1 invalidated)
 out=$(cd "$R" && "$P" ready rv); rc=$?
@@ -237,6 +243,31 @@ git -C "$R2" branch -q -D spike-evil
 # Review F8: an aborted spike still costs its subagent.
 (cd "$R2" && "$P" new rb --source text:rb >/dev/null && "$P" spike new rb S1 >/dev/null && "$P" spike abort rb S1)
 ok "an aborted spike without exec counts in the budget" '(cd "$R2" && "$P" budget rb) | grep -qx "budget=40 used=1 left=39"'
+# Review round 3: git-ignored files the spike wrote are kept (F1); a ref
+# changed or deleted during the spike is reported (F4); a spike whose worktree
+# vanished can still be aborted (F6).
+R5=$(newrepo r5)
+printf '*.log\nout/\n' > "$R5/.gitignore"; git -C "$R5" add .gitignore; git -C "$R5" commit -qm ignore
+git -C "$R5" branch keep-a; git -C "$R5" branch drop-b
+(cd "$R5" && "$P" new p --source text:p >/dev/null)
+wt5=$(cd "$R5" && "$P" spike new p S1)
+printf '#!/bin/sh\necho log > probe.log\nmkdir -p out\necho res > out/res.txt\n' > "$wt5/probe.sh"
+(cd "$R5" && "$P" spike exec p S1 -- bash probe.sh >/dev/null)
+old_a=$(git -C "$R5" rev-parse keep-a)
+(cd "$R5" && "$P" spike exec p S1 -- git -c user.email=t@t -c user.name=t commit -q --allow-empty -m moved >/dev/null)
+new_a=$(git -C "$wt5" rev-parse HEAD)
+(cd "$R5" && "$P" spike exec p S1 -- git branch -f keep-a HEAD >/dev/null)
+(cd "$R5" && "$P" spike exec p S1 -- git branch -D drop-b >/dev/null)
+(cd "$R5" && "$P" spike "done" p S1 --verdict confirmed >/dev/null 2>&1); rc=$?
+D5=$R5/.opsx/plans/p/spikes/S1
+ok "spike done copies git-ignored files the spike wrote and lists them" '[ $rc -eq 0 ] && [ "$(cat "$D5/probe.log")" = log ] && [ "$(cat "$D5/out/res.txt")" = res ] && [ -f "$D5/probe.sh" ] && grep -qx -- "- probe.log" "$D5/result.md" && grep -qx -- "- out/res.txt" "$D5/result.md" && [ ! -e "$wt5" ]'
+ok "spike done reports a ref changed during the spike" 'grep -qx -- "- ref changed: refs/heads/keep-a $old_a -> $new_a" "$D5/result.md"'
+ok "spike done reports a ref deleted during the spike" 'grep -qx -- "- ref deleted: refs/heads/drop-b" "$D5/result.md"'
+wt6=$(cd "$R5" && "$P" spike new p S2)
+rm -rf "$wt6"
+(cd "$R5" && "$P" spike "done" p S2 --verdict refuted >/dev/null 2>"$SP/s6.err"); rc1=$?
+(cd "$R5" && "$P" spike abort p S2); rc2=$?
+ok "a spike whose worktree vanished: done refuses and names abort, abort closes and prunes it" '[ $rc1 -eq 2 ] && grep -q "spike abort p S2" "$SP/s6.err" && [ $rc2 -eq 0 ] && grep -q "^state=aborted" "$R5/.opsx/plans/p/spikes/S2/spike.meta" && ! git -C "$R5" worktree list | grep -qF "$wt6"'
 if unshare --user --net true 2>/dev/null; then
   (cd "$R2" && "$P" spike exec t S1 -- true >/dev/null 2>&1)
   (cd "$R2" && "$P" new u --source text:u >/dev/null && "$P" spike new u S1 >/dev/null)
@@ -303,7 +334,9 @@ ok "Other Bash denied: git push and a ; chain" '[ $rc1 -eq 2 ] && [ $rc2 -eq 2 ]
 for bad in "$P spike exec p S1 -- true | sh" "$P spike exec p S1 -- echo \$HOME" "$P spike exec p S1 -- cat < /etc/passwd" \
            "$P spike exec p S1 -- echo x > f" "$P spike exec p S1 -- true & true" "$P spike exec p S1 -- echo \`id\`" \
            "$P spike exec p S1 -- true"$'\n'"id" "$P spike exec p S1 -- true"$'\r'"id" "$P spike new p S9" "$P spike exec p S1 true" \
-           "X=1 $P spike exec p S1 -- true" "skills/opsx-plan/plan.sh spike exec p S1 -- true" "/bin/plan.sh spike exec p S1 -- true"; do
+           "X=1 $P spike exec p S1 -- true" "$P spike exec p S1 -- rm -rf ~" "$P spike exec p S1 -- rm *" "$P spike exec p S1 -- ls a?" \
+           "$P spike exec p S1 -- echo {a,b}" "$P spike exec p S1 -- ls [ab]" "$P spike exec p S1 -- ! true" "$P spike exec p S1 -- (true)" \
+           "skills/opsx-plan/plan.sh spike exec p S1 -- true" "/bin/plan.sh spike exec p S1 -- true"; do
   hook "$(j_bash "$bad")"; rc=$?
   ok "Bash denied: ${bad:0:60}" '[ $rc -eq 2 ]'
 done
