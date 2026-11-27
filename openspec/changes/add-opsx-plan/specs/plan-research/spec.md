@@ -258,11 +258,15 @@ Before each spike, the skill SHALL show its plan: the question, the hypothesis, 
 - **THEN** `.opsx/plans/p/spikes/S1/probe.sh` and `result.md` exist, `result.md` records the verdict and the exit code, the worktree path is gone from disk and from `git worktree list`, and `git branch` and `git log` are unchanged
 
 ### Requirement: Spike repository changes reported
-`plan.sh spike done` SHALL compare the repository's refs with those recorded at `spike new`, and the worktree's `HEAD` with the spike's base. It SHALL list every ref created, changed or deleted, and a moved `HEAD`, under `## Repository changes` in `result.md`, and warn on stderr. It SHALL NOT undo them.
+`plan.sh spike done` SHALL compare the repository's refs with those recorded at `spike new`, and the worktree's `HEAD` with the spike's base. It SHALL list every ref created, changed or deleted, and a moved `HEAD`, under `## Repository changes` in `result.md`, and warn on stderr. It SHALL NOT undo them. When `refs.before` cannot be read, `plan.sh spike done` SHALL exit 2 and leave the spike open rather than report no change.
 
-#### Scenario: Branch made in a spike is reported
-- **WHEN** `plan.sh spike exec p S1 -- git branch evil` runs and then `plan.sh spike done p S1 --verdict inconclusive` runs
+#### Scenario: Ref made during a spike is reported
+- **WHEN** spike S1 is open, `git branch evil` runs in the main checkout (as an exec on a host without Landlock, or another session, would), and then `plan.sh spike done p S1 --verdict inconclusive` runs
 - **THEN** `result.md` lists `ref created: refs/heads/evil` under `## Repository changes`
+
+#### Scenario: Unreadable refs.before stops spike done
+- **WHEN** the spike's `refs.before` is replaced by a directory and `plan.sh spike done p S1 --verdict confirmed` runs
+- **THEN** it exits 2 naming `refs.before`, writes no `result.md`, and the spike stays open
 
 ### Requirement: Spike exec runs the command
 `plan.sh spike exec <plan> <spike-id> -- <command...>` SHALL run the command without a shell, with the spike worktree as its working directory, under the spike's timeout. It SHALL append the command, its exit code and its output (capped at 64 KiB) to the spike's exec log, and exit with the command's exit code, or 124 on timeout.
@@ -279,11 +283,15 @@ When the spike was created without `--network`, `plan.sh spike exec` SHALL run t
 - **THEN** the exec log records either `network: off` or `network: not enforced`
 
 ### Requirement: Spike exec confinement
-`plan.sh spike exec` SHALL run the command with a scrubbed environment: `PATH`, a scratch `HOME` and `TMPDIR` outside the worktree and `.opsx/plans/`, `LANG`, `TERM` and `OPSX_SPIKE_EXEC=1`, and nothing else. Where the host allows it, the filesystem SHALL be read-only except the worktree, the scratch directory and the refs, reflogs and worktree directory of the repository; the git objects SHALL stay read-only.
+`plan.sh spike exec` SHALL run the command with a scrubbed environment: `PATH`, a scratch `HOME` and `TMPDIR` outside the worktree and `.opsx/plans/`, `LANG`, `TERM` and `OPSX_SPIKE_EXEC=1`, and nothing else. Where the host allows it, the filesystem SHALL be read-only except the worktree and the scratch directory; nothing of git's (refs, reflogs, objects, config, hooks, the worktree's own git directory) SHALL be writable.
 
 #### Scenario: Exec cannot rewrite its spike meta
 - **WHEN** an exec runs a script that edits `spike.meta` to `network=yes`, writes a file in `.git/hooks/` and changes the checkout's `README.md`, on a host with Landlock
 - **THEN** `spike.meta`, the hooks and `README.md` are unchanged and the exec log has `filesystem: read-only outside the worktree`
+
+#### Scenario: Exec cannot write git refs or reflogs
+- **WHEN** an exec runs a script that runs `git branch evil` and replaces the main checkout's `.git/logs/HEAD` with a symlink to a scratch file, on a host with Landlock, and then `git commit --allow-empty` runs in the main checkout
+- **THEN** the exec exits non-zero, `refs/heads/evil` does not exist, `.git/logs/HEAD` is a regular file and the scratch file is unchanged
 
 #### Scenario: Environment scrubbed
 - **WHEN** `plan.sh spike exec p S1 -- env` runs with `SSH_AUTH_SOCK`, `TMUX` and a token in the caller's environment
@@ -326,11 +334,15 @@ Below Landlock ABI 3, which does not check truncation, `plan.sh spike exec` SHAL
 - **THEN** the exec log has `filesystem: partial (landlock ABI 2 lacks truncate)` and an `isolation: partial` line that names the filesystem
 
 ### Requirement: Spike exec always logged
-`plan.sh spike exec` SHALL restore the modes of the spike's state files after the command and log that it did. It SHALL refuse to run the command when the exec log cannot be written, and SHALL exit 2 when the record of an exec that ran cannot be written.
+`plan.sh spike exec` SHALL restore the modes of the spike's state files (`refs.before` included) and of the directories above the checkout after the command, and flag that exec in the exec log, `execs.tsv` and `result.md`. It SHALL refuse to run the command when the exec log cannot be written, and SHALL exit 2 when the record of an exec that ran cannot be written.
 
 #### Scenario: Exec chmods its logs
 - **WHEN** an exec runs `chmod 444` on its own `exec.log` and `execs.tsv`, another exec runs, and `plan.sh spike done` runs
 - **THEN** both execs are in `exec.log`, `execs.tsv` and `result.md`, and the exec log records the restored modes
+
+#### Scenario: Exec chmods its refs.before
+- **WHEN** branch `feature` exists, an exec runs `chmod 000` on its spike's `refs.before`, `feature` is deleted in the main checkout, and `plan.sh spike done p S1 --verdict confirmed` runs
+- **THEN** `result.md` lists `ref deleted: refs/heads/feature` under `## Repository changes`, and `execs.tsv` and `result.md` flag exec 1 with `warning: modes restored`
 
 ### Requirement: Spike isolation shown before approval
 `plan.sh spike probe [--network]` SHALL print the network, `filesystem:`, `unix sockets:`, `processes:` and `isolation:` lines an exec on this host would be logged with. The skill SHALL show them with the spike plan before `run | edit | skip`.

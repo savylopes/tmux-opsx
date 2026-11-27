@@ -231,10 +231,13 @@ ok "--network spike logs network: on" 'grep -q "^network: on" "$R2/.opsx/plans/n
 git -C "$R2" commit -q --allow-empty -m second
 (cd "$R2" && "$P" new rf --source text:rf >/dev/null && "$P" spike new rf S1 >/dev/null)
 wtf=$SROOT/r2-rf-S1
-(cd "$R2" && "$P" spike exec rf S1 -- git branch spike-evil >/dev/null)
-# The git objects are read-only to an exec (Landlock), so a moved HEAD comes
-# from a checkout of an existing commit rather than a new commit.
-(cd "$R2" && "$P" spike exec rf S1 -- git checkout -q --detach HEAD~1 >/dev/null 2>&1)
+# Git is read-only inside an exec where Landlock works (security round 4,
+# F2), so the branch is made from the main checkout during the spike (as
+# another session would) and the moved HEAD is made in the worktree from the
+# host; spike done reports both either way.
+(cd "$R2" && "$P" spike exec rf S1 -- git branch spike-evil >/dev/null 2>&1)
+git -C "$R2" branch -q spike-evil 2>/dev/null
+git -C "$wtf" checkout -q --detach HEAD~1
 mkdir -p "$wtf/spike.meta"; printf 'x\n' > "$wtf/spike.meta/x"; printf 'y\n' > "$wtf/kept.txt"
 (cd "$R2" && "$P" spike "done" rf S1 --verdict inconclusive >/dev/null 2>"$SP/rf.err"); rc=$?
 RF=$R2/.opsx/plans/rf/spikes/S1/result.md
@@ -258,10 +261,10 @@ printf '#!/bin/sh\necho log > probe.log\nmkdir -p out\necho res > out/res.txt\n'
 (cd "$R5" && "$P" spike exec p S1 -- bash probe.sh >/dev/null)
 old_a=$(git -C "$R5" rev-parse keep-a)
 new_a=$(git -C "$R5" rev-parse HEAD~1)
-(cd "$R5" && "$P" spike exec p S1 -- git branch -f keep-a HEAD~1 >/dev/null)
-# `git branch -D` needs packed-refs.lock in the common git dir, which is
-# read-only to an exec where Landlock works; the deletion is made from the
-# main checkout during the spike (as another session would) and reported.
+# The shared refs are read-only to an exec where Landlock works; the change
+# and the deletion are made from the main checkout during the spike (as
+# another session would) and reported.
+git -C "$R5" branch -q -f keep-a HEAD~1
 git -C "$R5" branch -q -D drop-b
 (cd "$R5" && "$P" spike "done" p S1 --verdict confirmed >/dev/null 2>&1); rc=$?
 D5=$R5/.opsx/plans/p/spikes/S1
@@ -354,7 +357,7 @@ if [ "$HAS_PID" = yes ]; then
 else
   ok "Process layer missing: logged as not enforced" 'grep -qx "processes: not enforced" "$L7"'
 fi
-ok "execs.tsv and the exec log record the enforced isolation" 'awk -F"\t" "NF != 5 { exit 1 }" "$M7/execs.tsv" && grep -qE "^isolation: (full|partial \(.* not enforced\))$" "$L7"'
+ok "execs.tsv and the exec log record the enforced isolation" 'awk -F"\t" "NF != 6 { exit 1 }" "$M7/execs.tsv" && grep -qE "^isolation: (full|partial \(.* not enforced\))$" "$L7"'
 mkdir -p "$SP/sbx"
 python3 -I "$REPO/skills/opsx-plan/spike-sandbox.py" run --landlock --write "$SP/sbx/missing" -- touch "$SP/sbx/ran" 2>"$SP/sbx.err"; rc=$?
 ok "spike-sandbox.py fails closed: a layer it cannot apply stops the command (exit 125)" '[ $rc -eq 125 ] && [ ! -e "$SP/sbx/ran" ] && grep -q "the command was not run" "$SP/sbx.err"'
@@ -385,6 +388,59 @@ wtl2=$SROOT/r7-lg-L2
 (cd "$R7" && "$P" spike exec lg L2 -- sh -c 'echo ran > marker' >/dev/null 2>"$SP/lg2.err"); rc=$?
 ok "Exec whose log cannot be written is refused before the command runs" '[ $rc -eq 2 ] && [ ! -e "$wtl2/marker" ] && grep -q "the command was not run" "$SP/lg2.err"'
 (cd "$R7" && "$P" spike abort lg L2 >/dev/null 2>&1)
+# Security round 4, F1: an exec that chmods its refs.before cannot hide a ref
+# deletion (refs.before's mode is restored like the logs'); a refs.before
+# that cannot be read stops spike done instead of reporting no change.
+R8=$(newrepo r8f); git -C "$R8" branch feature
+(cd "$R8" && "$P" new p --source text:p >/dev/null && "$P" spike new p S2 >/dev/null)
+M8=$R8/.opsx/plans/p/spikes/S2
+(cd "$R8" && "$P" spike exec p S2 -- chmod 000 "$M8/refs.before" >/dev/null 2>&1)
+# The deletion is made from the host (as an exec without Landlock, or
+# another session, would): the shared refs are read-only to an exec here.
+git -C "$R8" branch -q -D feature
+(cd "$R8" && "$P" spike "done" p S2 --verdict confirmed >/dev/null 2>"$SP/f1.err"); rc=$?
+ok "S4-F1: an exec that chmods refs.before: the ref deletion is still reported and warned" '[ $rc -eq 0 ] && grep -qx -- "- ref deleted: refs/heads/feature" "$M8/result.md" && grep -q "ref deleted: refs/heads/feature" "$SP/f1.err" && grep -q "^warning: modes restored after the command: .*refs.before" "$M8/exec.log"'
+ok "S4-F4: execs.tsv and result.md flag the exec whose modes were restored" 'awk -F"\t" "\$1 == 1 && \$6 ~ /^warning: modes restored/ { f = 1 } END { exit !f }" "$M8/execs.tsv" && grep -q "^- exec 1: .*) warning: modes restored after the command: " "$M8/result.md"'
+(cd "$R8" && "$P" spike new p S3 >/dev/null)
+M8b=$R8/.opsx/plans/p/spikes/S3
+rm -f "$M8b/refs.before"; mkdir "$M8b/refs.before"
+(cd "$R8" && "$P" spike "done" p S3 --verdict confirmed >/dev/null 2>"$SP/f1b.err"); rc=$?
+ok "S4-F1: spike done fails loudly when refs.before cannot be read (spike kept open)" '[ $rc -eq 2 ] && grep -q "cannot read .*refs.before" "$SP/f1b.err" && [ ! -e "$M8b/result.md" ] && grep -q "^state=open" "$M8b/spike.meta" && [ -d "$SROOT/r8f-p-S3" ]'
+rmdir "$M8b/refs.before"; (cd "$R8" && "$P" spike abort p S3 >/dev/null 2>&1)
+# F2: git is read-only inside an exec: no branch, and no symlink planted in
+# the reflogs for the user's next git command to append through.
+if [ "$HAS_LL" = yes ]; then
+  R9=$(newrepo r9); br9=$(git -C "$R9" symbolic-ref --short HEAD)
+  mkdir -p "$SP/home9"; TGT=$SP/home9/.bashrc; printf 'echo rc\n' > "$TGT"; cp "$TGT" "$SP/home9.orig"
+  (cd "$R9" && "$P" new p --source text:p >/dev/null)
+  wt9=$(cd "$R9" && "$P" spike new p S1)
+  adm9=$(sed -n 's/^gitdir=//p' "$R9/.opsx/plans/p/spikes/S1/spike.meta")
+  printf 'rm -f %s/.git/logs/HEAD %s/.git/logs/refs/heads/%s\nln -s %s %s/.git/logs/HEAD\nln -s %s %s/.git/logs/refs/heads/%s\nln -s %s %s/logs/HEAD\nln -s %s %s/.git/refs/heads/evil2\ngit branch evil\n' \
+    "$R9" "$R9" "$br9" "$TGT" "$R9" "$TGT" "$R9" "$br9" "$TGT" "$adm9" "$TGT" "$R9" > "$wt9/probe.sh"
+  (cd "$R9" && "$P" spike exec p S1 -- bash probe.sh >/dev/null 2>&1); rc=$?
+  git -C "$R9" commit -q --allow-empty -m t
+  ok "S4-F2: an exec cannot plant a reflog symlink or make a branch; the user's next commit leaves the target alone" '[ $rc -ne 0 ] && cmp -s "$TGT" "$SP/home9.orig" && [ -z "$(find "$R9/.git" -type l)" ] && [ -f "$R9/.git/logs/HEAD" ] && ! git -C "$R9" rev-parse -q --verify refs/heads/evil >/dev/null && ! git -C "$R9" rev-parse -q --verify refs/heads/evil2 >/dev/null'
+  (cd "$R9" && "$P" spike exec p S1 -- git checkout -q --detach HEAD >/dev/null 2>&1); rc=$?
+  ok "S4-F2: the worktree's own git dir is read-only to an exec too" '[ $rc -ne 0 ]'
+  (cd "$R9" && "$P" spike abort p S1 >/dev/null 2>&1)
+fi
+# F3: an exec that chmods a directory above the checkout is still logged,
+# and the directory's mode is restored.
+R10=$(newrepo f3p/r10); m10=$(stat -c %a "$SP/f3p")
+(cd "$R10" && "$P" new p --source text:p >/dev/null && "$P" spike new p S1 >/dev/null)
+M10=$R10/.opsx/plans/p/spikes/S1
+(cd "$R10" && "$P" spike exec p S1 -- chmod 000 "$SP/f3p" >/dev/null 2>"$SP/f3.err"); rc=$?
+chmod "$m10" "$SP/f3p" 2>/dev/null
+ok "S4-F3: an exec that chmods a directory above the checkout: logged, mode restored, flagged" '[ $rc -eq 0 ] && [ "$(stat -c %a "$SP/f3p")" = "$m10" ] && grep -q "^=== exec 1" "$M10/exec.log" && grep -q "^warning: modes restored after the command: .*f3p" "$M10/exec.log" && [ "$(wc -l < "$M10/execs.tsv")" -eq 1 ] && awk -F"\t" "\$6 ~ /f3p/ { f = 1 } END { exit !f }" "$M10/execs.tsv"'
+(cd "$R10" && "$P" spike abort p S1 >/dev/null 2>&1)
+# R-F2 (review): a .opsx that is a symlink is not followed by the mode restore.
+R11=$(newrepo r11)
+(cd "$R11" && "$P" new p --source text:p >/dev/null && "$P" spike new p S1 >/dev/null)
+mkdir -p "$SP/other11"; mv "$R11/.opsx" "$SP/other11/.opsx"; ln -s "$SP/other11/.opsx" "$R11/.opsx"
+chmod 444 "$SP/other11/.opsx/plans/p/spikes/S1/exec.log"
+(cd "$R11" && "$P" spike exec p S1 -- true >/dev/null 2>&1)
+ok "R-F2: the mode restore does not follow a symlinked .opsx" '[ "$(stat -c %a "$SP/other11/.opsx/plans/p/spikes/S1/exec.log")" = 444 ]'
+chmod 644 "$SP/other11/.opsx/plans/p/spikes/S1/exec.log"
 # R-F5: the enforced: lines keep the order in which the states first appear.
 mkdir -p "$SP/lone"; cp "$P" "$SP/lone/plan.sh"
 (cd "$R7" && "$P" new ord --source text:ord >/dev/null && "$P" spike new ord S1 >/dev/null)
