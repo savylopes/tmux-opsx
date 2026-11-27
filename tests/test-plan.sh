@@ -358,6 +358,104 @@ ok "execs.tsv and the exec log record the enforced isolation" 'awk -F"\t" "NF !=
 mkdir -p "$SP/sbx"
 python3 -I "$REPO/skills/opsx-plan/spike-sandbox.py" run --landlock --write "$SP/sbx/missing" -- touch "$SP/sbx/ran" 2>"$SP/sbx.err"; rc=$?
 ok "spike-sandbox.py fails closed: a layer it cannot apply stops the command (exit 125)" '[ $rc -eq 125 ] && [ ! -e "$SP/sbx/ran" ] && grep -q "the command was not run" "$SP/sbx.err"'
+# ---------------------------------------------------------------- security round 3
+# R-F1: the command can re-open its own output (/dev/stdout, /dev/stderr).
+(cd "$R7" && "$P" new o --source text:o >/dev/null && "$P" spike new o S1 >/dev/null)
+o1=$(cd "$R7" && "$P" spike exec o S1 -- sh -c 'echo hi > /dev/stdout; echo rc=$?' 2>&1)
+o2=$(cd "$R7" && "$P" spike exec o S1 -- sh -c 'echo err-line > /dev/stderr' 2>&1)
+o3=$(cd "$R7" && "$P" spike exec o S1 -- sh -c 'echo tee-line | tee /dev/stderr > /dev/null' 2>&1)
+ok "Exec output re-opened: > /dev/stdout, > /dev/stderr and tee /dev/stderr work" '[ "$o1" = "$(printf "hi\nrc=0")" ] && [ "$o2" = err-line ] && [ "$o3" = tee-line ]'
+# S-F4: spike probe shows the isolation before approval.
+out=$("$P" spike probe); rc=$?
+ok "spike probe prints the five isolation lines an exec would be logged with" '[ $rc -eq 0 ] && [ "$(printf "%s\n" "$out" | wc -l)" -eq 5 ] && printf "%s" "$out" | grep -qE "^network: (off|not enforced)$" && printf "%s" "$out" | grep -qE "^isolation: (full|partial \(.*\))$"'
+out=$("$P" spike probe --network)
+ok "spike probe --network: network on (approved)" 'printf "%s" "$out" | grep -q "^network: on (approved"'
+# S-F3: an exec that chmods its logs read-only does not run the next exec
+# unlogged; the modes are restored and the restore is logged.
+(cd "$R7" && "$P" new lg --source text:lg >/dev/null && "$P" spike new lg L1 >/dev/null)
+MLG=$R7/.opsx/plans/lg/spikes/L1
+(cd "$R7" && "$P" spike exec lg L1 -- chmod 444 "$MLG/exec.log" "$MLG/execs.tsv" >/dev/null 2>"$SP/lg.err")
+(cd "$R7" && "$P" spike exec lg L1 -- chmod 000 "$MLG/spike.meta" "$MLG" >/dev/null 2>&1)
+(cd "$R7" && "$P" spike exec lg L1 -- sh -c 'echo ran > marker' >/dev/null 2>&1); rc=$?
+ok "Exec that chmods its logs: modes restored, every exec logged, the restore warned" '[ $rc -eq 0 ] && [ "$(wc -l < "$MLG/execs.tsv")" -eq 3 ] && [ "$(grep -c "^=== exec" "$MLG/exec.log")" -eq 3 ] && grep -q "^warning: modes restored after the command: .*exec.log" "$MLG/exec.log" && grep -q "restored the mode" "$SP/lg.err" && [ -r "$MLG/spike.meta" ]'
+(cd "$R7" && "$P" spike "done" lg L1 --verdict confirmed >/dev/null 2>&1); rc=$?
+ok "spike done after chmod games: result.md lists all three execs" '[ $rc -eq 0 ] && grep -q "^- exec 3: .*marker" "$MLG/result.md" && ! grep -qx -- "- none" <(sed -n "/^## Execs/,/^## Files/p" "$MLG/result.md")'
+(cd "$R7" && "$P" spike new lg L2 >/dev/null); rm -f "$R7/.opsx/plans/lg/spikes/L2/exec.log"
+wtl2=$SROOT/r7-lg-L2
+(cd "$R7" && "$P" spike exec lg L2 -- sh -c 'echo ran > marker' >/dev/null 2>"$SP/lg2.err"); rc=$?
+ok "Exec whose log cannot be written is refused before the command runs" '[ $rc -eq 2 ] && [ ! -e "$wtl2/marker" ] && grep -q "the command was not run" "$SP/lg2.err"'
+(cd "$R7" && "$P" spike abort lg L2 >/dev/null 2>&1)
+# R-F5: the enforced: lines keep the order in which the states first appear.
+mkdir -p "$SP/lone"; cp "$P" "$SP/lone/plan.sh"
+(cd "$R7" && "$P" new ord --source text:ord >/dev/null && "$P" spike new ord S1 >/dev/null)
+(cd "$R7" && "$SP/lone/plan.sh" spike exec ord S1 -- true >/dev/null 2>&1; "$P" spike exec ord S1 -- true >/dev/null 2>&1)
+(cd "$R7" && "$P" spike "done" ord S1 --verdict inconclusive >/dev/null 2>&1)
+e1=$(awk -F'\t' '{print $5}' "$R7/.opsx/plans/ord/spikes/S1/execs.tsv" | awk '!s[$0]++' | paste -sd ';' - | sed 's/;/; /g')
+ok "result.md enforced: lines in first-appearance order" 'grep -qxF "enforced: $e1" "$R7/.opsx/plans/ord/spikes/S1/result.md"'
+if [ "$HAS_LL" = yes ]; then
+  # S-F2: the user's terminals are out of reach: a pty the host opened
+  # cannot be opened by an exec (it could read keystrokes, change modes).
+  cat > "$SP/ptyhost.py" <<'PY'
+import os, pty, subprocess, sys, termios
+m, s = pty.openpty()
+name = os.ttyname(s)
+code = ("import os,sys\n"
+        "try:\n"
+        "    fd = os.open(sys.argv[1], os.O_RDONLY | os.O_NOCTTY)\n"
+        "    print('OPENED')\n"
+        "except OSError as e:\n"
+        "    print('DENIED', e.errno)\n")
+r = subprocess.run(sys.argv[1:] + ["python3", "-c", code, name], capture_output=True, text=True)
+echo = termios.tcgetattr(s)[3] & termios.ECHO
+print(r.stdout.strip(), "echo=on" if echo else "echo=off")
+PY
+  (cd "$R7" && "$P" new pt --source text:pt >/dev/null && "$P" spike new pt S1 >/dev/null)
+  out=$(cd "$R7" && python3 -I "$SP/ptyhost.py" "$P" spike exec pt S1 --)
+  ok "Exec cannot open a host pty (/dev/pts/N) the user owns" '[[ "$out" == "DENIED 13 echo=on" ]]'
+  out=$(cd "$R7" && "$P" spike exec pt S1 -- sh -c 'head -c 4 /dev/urandom | wc -c; echo x > /dev/null && echo null-ok; head -c 2 /dev/zero | wc -c; (: > /dev/ptmx) 2>/dev/null || echo ptmx-denied' 2>&1)
+  ok "Exec: /dev/null, zero and urandom work; other device nodes cannot be opened" '[ "$out" = "$(printf "4\nnull-ok\n2\nptmx-denied")" ]'
+  (cd "$R7" && "$P" spike abort pt S1 >/dev/null 2>&1)
+  # S-F1: below Landlock ABI 3, truncate(2) by path is not a Landlock right.
+  # Scratch copies with the ABI capped at 2 (emulates kernels 5.13-6.1); every
+  # target lives under $SP.
+  for v in sc nosc; do
+    mkdir -p "$SP/abi2$v"; cp "$P" "$G" "$REPO/skills/opsx-plan/spike-sandbox.py" "$SP/abi2$v/"
+    sed -i 's/    return v if v > 0 else 0/    return min(v, 2) if v > 0 else 0/' "$SP/abi2$v/spike-sandbox.py"
+  done
+  sed -i 's/    seccomp = try_in_child(sc)/    seccomp = False/' "$SP/abi2nosc/spike-sandbox.py"
+  printf 'keep\n' > "$SP/victim1"; printf 'keep\n' > "$SP/victim2"
+  (cd "$R7" && "$SP/abi2sc/plan.sh" new a2 --source text:a2 >/dev/null && "$SP/abi2sc/plan.sh" spike new a2 S1 >/dev/null && "$SP/abi2sc/plan.sh" spike new a2 S2 >/dev/null)
+  MA=$R7/.opsx/plans/a2/spikes
+  (cd "$R7" && "$SP/abi2sc/plan.sh" spike exec a2 S1 -- python3 -c 'import os,sys; os.truncate(sys.argv[1], 0)' "$SP/victim1" >/dev/null 2>&1)
+  ok "Landlock ABI 2 with seccomp: truncate(2) by path denied, filesystem logged enforced" '[ "$(cat "$SP/victim1")" = keep ] && grep -qx "filesystem: read-only outside the worktree" "$MA/S1/exec.log"'
+  (cd "$R7" && "$SP/abi2nosc/plan.sh" spike exec a2 S2 -- python3 -c 'import os,sys; [os.truncate(p, 0) for p in sys.argv[1:]]' "$SP/victim2" "$SP/abi2nosc/spike-guard.sh" >/dev/null 2>&1)
+  ok "Landlock ABI 2 without seccomp: logged filesystem partial and isolation partial" 'grep -qx "filesystem: partial (landlock ABI 2 lacks truncate)" "$MA/S2/exec.log" && grep -q "^isolation: partial (.*filesystem.*not enforced)$" "$MA/S2/exec.log" && grep -q "filesystem" <(cut -f5 "$MA/S2/execs.tsv")'
+  hcmd="test \"\$(bash $SP/abi2nosc/spike-guard.sh)\" = allow || exit 2"
+  printf '{"tool_name":"Bash","tool_input":{"command":"rm -rf /"}}' | sh -c "$hcmd" >/dev/null 2>&1; rc=$?
+  ok "An emptied guard blocks through the hook command (exit 2)" '[ ! -s "$SP/abi2nosc/spike-guard.sh" ] && [ $rc -eq 2 ]'
+  (cd "$R7" && "$P" spike abort a2 S1 >/dev/null 2>&1; "$P" spike abort a2 S2 >/dev/null 2>&1)
+fi
+if [ "$HAS_SC" = yes ] && python3 -c 'import os,sys; os.setxattr(sys.argv[1], "user.t", b"1")' "$SP/victim1" 2>/dev/null; then
+  (cd "$R7" && "$P" new xa --source text:xa >/dev/null && "$P" spike new xa S1 >/dev/null)
+  out=$(cd "$R7" && "$P" spike exec xa S1 -- python3 -c 'import os,sys
+try:
+    os.setxattr(sys.argv[1], "user.t", b"2"); print("SET")
+except OSError as e:
+    print("ERR", e.errno)' "$SP/victim1" 2>&1)
+  ok "Exec cannot set extended attributes (EOPNOTSUPP)" '[ "$out" = "ERR 95" ] && [ "$(python3 -c "import os,sys; print(os.getxattr(sys.argv[1], \"user.t\").decode())" "$SP/victim1")" = 1 ]'
+  (cd "$R7" && "$P" spike abort xa S1 >/dev/null 2>&1)
+fi
+# The hook command blocks for every cut-short guard: each line prefix of
+# spike-guard.sh, run as the hook runs it, must not allow a Read.
+mkdir -p "$SP/gp"; nl=$(wc -l < "$G"); bad=""
+for k in $(seq 0 $((nl - 1))); do
+  head -n "$k" "$G" > "$SP/gp/spike-guard.sh"
+  printf '{"tool_name":"Read","tool_input":{"file_path":"/etc/hostname"}}' | sh -c "test \"\$(bash $SP/gp/spike-guard.sh)\" = allow || exit 2" >/dev/null 2>&1 && bad="$bad $k"
+done
+cp "$G" "$SP/gp/spike-guard.sh"
+printf '{"tool_name":"Read","tool_input":{"file_path":"/etc/hostname"}}' | sh -c "test \"\$(bash $SP/gp/spike-guard.sh)\" = allow || exit 2" >/dev/null 2>&1; rc=$?
+ok "Hook command: no truncated guard allows a call, the whole guard does" '[ -z "$bad" ] && [ $rc -eq 0 ]' || true
+[ -z "$bad" ] || echo "# prefixes that allowed:$bad"
 # The worktree's .git file is the exec's to write; a changed one stops git.
 cp "$wt7/.git" "$SP/gitfile7"
 printf 'gitdir: %s/evil\n' "$wt7" > "$wt7/.git"
@@ -444,7 +542,7 @@ ok "spike worktree path uses the main checkout name" '[ "$wt4" = "$SROOT/r3-lw-S
 (cd "$SP/r3-wt" && "$P" spike abort lw S1)
 
 # ---------------------------------------------------------------- 3.3 guard
-hook(){ printf '%s' "$1" | "$G" 2>"$SP/gerr"; }
+hook(){ printf '%s' "$1" | "$G" 2>"$SP/gerr" >"$SP/gout"; }
 j_write(){ jq -cn --arg t "$1" --arg p "$2" --arg c "${3:-$R2}" '{tool_name:$t, cwd:$c, tool_input:{file_path:$p, content:"x"}}'; }
 j_bash(){ jq -cn --arg c "$1" '{tool_name:"Bash", tool_input:{command:$c}}'; }
 hook "$(j_write Write "$R2/README.md")"; rc=$?
@@ -508,7 +606,7 @@ if command -v shellcheck >/dev/null 2>&1; then
 fi
 
 # ---------------------------------------------------------------- 4.1 agent
-ok "Agent definition: name, six tools, hook names spike-guard.sh" 'fm "$AG" | grep -qx "name: \"ops-spike\"" && fm "$AG" | grep -qx "tools: \[Read, Glob, Grep, Write, Edit, Bash\]" && fm "$AG" | grep -q "matcher: \"Write|Edit|Bash\"" && fm "$AG" | grep -q "command: \"bash \$HOME/.claude/skills/opsx-plan/spike-guard.sh || exit 2\"" && fm "$AG" | grep -qx "model: inherit"'
+ok "Agent definition: name, six tools, hook names spike-guard.sh" 'fm "$AG" | grep -qx "name: \"ops-spike\"" && fm "$AG" | grep -qx "tools: \[Read, Glob, Grep, Write, Edit, Bash\]" && fm "$AG" | grep -q "matcher: \"Write|Edit|Bash\"" && fm "$AG" | grep -qF "command: \"test \\\"\$(bash \$HOME/.claude/skills/opsx-plan/spike-guard.sh)\\\" = allow || exit 2\"" && fm "$AG" | grep -qx "model: inherit"'
 ok "Agent definition: limits (worktree, spike exec, no commit/push, no unnamed install, no unapproved network)" 'grep -q "Only the brief.s worktree" "$AG" && grep -q "Shell only through \`plan.sh spike exec\`" "$AG" && grep -q "A pipeline goes in a script file" "$AG" && grep -q "No commit and no push" "$AG" && grep -q "No unnamed installs" "$AG" && grep -q "No unapproved network" "$AG"'
 ok "Verdict line documented, followed by files and exit codes" 'grep -qx "VERDICT: confirmed|refuted|inconclusive" "$AG" && grep -qx "files:" "$AG" && grep -q "exit=<code>" "$AG"'
 
@@ -548,6 +646,7 @@ ok "Derived criteria documented: sources and [derived criterion] confirmed" 'ste
 ok "Conformance documented: challenge A per criterion, no rationale, plan.sh attack" 'step "Conformance check" > "$SP/cf" && grep -q "challenge A (internal)" "$SP/cf" && grep -q "one \*\*fresh\*\* \`ops-researcher\`" "$SP/cf" && grep -q "without your rationale" "$SP/cf" && grep -q "attack" "$SP/cf" && grep -q "scope" "$SP/cf" && grep -q "cover" "$SP/cf"'
 ok "Gate documented: propose only after ready exits 0, else blocking and --continue" 'step "Plan file and ready gate" > "$SP/pf" && grep -q "Only when it exits 0" "$SP/pf" && grep -qxF "/opsx:propose <name> -- plan in .opsx/plans/<name>.md" "$SP/pf" && grep -q "blocking criteria" "$SP/pf" && grep -q -- "--continue" "$SP/pf"'
 ok "Residue documented: needs-human, contested, skipped spikes, accept/research more/out of scope" 'step "Checkpoint 2" > "$SP/c2" && grep -q "needs-human" "$SP/c2" && grep -q "contested" "$SP/c2" && grep -q "skipped spike" "$SP/c2" && grep -q "\`accept\`, \`research more\` or \`out of scope\`" "$SP/c2" && grep -q "not challenged" "$SP/c2"'
+ok "Approval shows the host's isolation (spike probe) before run | edit | skip" 'step Research > "$SP/rs" && grep -q "spike probe \[--network\]" "$SP/rs" && [ "$(grep -n "spike probe" "$SP/rs" | head -n1 | cut -d: -f1)" -lt "$(grep -n "run | edit | skip" "$SP/rs" | head -n1 | cut -d: -f1)" ]'
 ok "Approval documented: plan fields, run | edit | skip, no spike without run" 'step Research > "$SP/rs" && grep -q "hypothesis" "$SP/rs" && grep -q "files it will write" "$SP/rs" && grep -q "pass and fail criterion" "$SP/rs" && grep -q "network" "$SP/rs" && grep -q "default 120 s, at most 600 s" "$SP/rs" && grep -q "\`run | edit | skip\`" "$SP/rs" && grep -q "No spike runs without \`run\`" "$SP/rs" && grep -q "spike skipped" "$SP/rs"'
 ok "Spikes on Codex and Gemini run in the parent after saying the guard does not apply" 'grep -q "\*\*Codex CLI, Gemini CLI\*\*: say once that the spike guard does not apply here" "$SK"'
 ok "Content documented: header, evidence per item, spike fields, conformance matrix" 'grep -q "\*\*Header\*\*: the source, the linked runs" "$SP/pf" && grep -q "evidence kept" "$SP/pf" && grep -q "hypothesis, command, exit code, verdict and the copied files" "$SP/pf" && grep -q "plan.sh conformance\` matrix" "$SP/pf"'
@@ -574,7 +673,7 @@ out=$(run_install); rc=$?
 ok "Install: plan.sh executable in every skill folder" '[ $rc -eq 0 ] && [ -x "$IH/.claude/skills/opsx-plan/plan.sh" ] && [ -x "$IH/.claude/skills/opsx-plan/spike-guard.sh" ] && [ -x "$IH/.claude/skills/opsx-plan/spike-sandbox.py" ] && [ -f "$IH/.claude/skills/opsx-plan/SKILL.md" ] && [ "$(n_p_dirs)" -eq 6 ]'
 ok "Install: verify reports plan files without warnings" 'printf "%s" "$out" | grep -q "plan.sh and spike-guard.sh parse" && ! printf "%s" "$out" | grep -E "missing|not executable|failed to parse" | grep -qE "opsx-plan|spike"'
 CA=$IH/.claude/agents/opsx-spike.md
-ok "Installed for Claude and Cursor: guard path and model from models.conf" 'fm "$CA" | grep -qxF "          command: '"'"'bash $IH/.claude/skills/opsx-plan/spike-guard.sh || exit 2'"'"'" && fm "$CA" | grep -qx "model: sonnet" && [ -f "$IH/.cursor/agents/opsx-spike.md" ]'
+ok "Installed for Claude and Cursor: guard path and model from models.conf" 'fm "$CA" | grep -qxF "          command: '"'"'test \"\$(bash $IH/.claude/skills/opsx-plan/spike-guard.sh)\" = allow || exit 2'"'"'" && fm "$CA" | grep -qx "model: sonnet" && [ -f "$IH/.cursor/agents/opsx-spike.md" ]'
 # Security round: the hook fails closed. An exec can change file modes (Landlock
 # does not cover chmod); a guard that cannot run must still block (exit 2).
 hc=$(fm "$CA" | sed -n "s/^ *command: '\(.*\)'\$/\1/p")
@@ -582,13 +681,16 @@ chmod 000 "$IH/.claude/skills/opsx-plan/spike-guard.sh"
 printf '{"tool_name":"Bash","tool_input":{"command":"git push"}}' | sh -c "$hc" >/dev/null 2>&1; rc=$?
 chmod 755 "$IH/.claude/skills/opsx-plan/spike-guard.sh"
 printf '{"tool_name":"Read","tool_input":{"file_path":"/etc/hostname"}}' | sh -c "$hc" >/dev/null 2>&1; rc2=$?
-ok "Installed spike hook fails closed: an unreadable guard blocks (exit 2), a working one allows Read" '[ -n "$hc" ] && [ $rc -eq 2 ] && [ $rc2 -eq 0 ]'
+cp "$IH/.claude/skills/opsx-plan/spike-guard.sh" "$SP/guard.bak"; : > "$IH/.claude/skills/opsx-plan/spike-guard.sh"
+printf '{"tool_name":"Bash","tool_input":{"command":"git push"}}' | sh -c "$hc" >/dev/null 2>&1; rc3=$?
+cp "$SP/guard.bak" "$IH/.claude/skills/opsx-plan/spike-guard.sh"
+ok "Installed spike hook fails closed: an unreadable or emptied guard blocks (exit 2), a working one allows Read" '[ -n "$hc" ] && [ $rc -eq 2 ] && [ $rc2 -eq 0 ] && [ $rc3 -eq 2 ]'
 ok "Cursor spike: no hook, not readonly" '! fm "$IH/.cursor/agents/opsx-spike.md" | grep -qE "hooks:|spike-guard|readonly"'
 ok "No spike agent for Codex or Gemini" '[ ! -e "$IH/.codex/agents/ops-spike.toml" ] && [ ! -e "$IH/.gemini/agents/opsx-spike.md" ]'
 OS=$IH/.config/opencode/agents/ops-spike.md
 ok "OpenCode permissions: bash denied except plan.sh spike exec*, edit asks (not allowed in the project), task denied" 'grep -qx "  edit: ask" "$OS" && ! grep -qx "  edit: allow" "$OS" && grep -qx "  bash:" "$OS" && grep -qx "    \"\\*\": deny" "$OS" && grep -qxF "    \"$IH/.config/opencode/skills/opsx-plan/plan.sh spike exec*\": allow" "$OS" && grep -qx "  task: deny" "$OS" && ! grep -qx "  bash: allow" "$OS" && [ "$(grep -n "\"\\*\": deny" "$OS" | cut -d: -f1)" -lt "$(grep -n "spike exec\\*\": allow" "$OS" | head -n1 | cut -d: -f1)" ]'
 ok "OpenCode spike: no web tools" 'grep -qx "  webfetch: deny" "$OS" && grep -qx "  websearch: deny" "$OS"'
-ok "Install: the installed guard allows its own plan.sh only" 'hook2(){ printf "%s" "$1" | XDG_STATE_HOME=$SP/state "$IH/.claude/skills/opsx-plan/spike-guard.sh" 2>/dev/null; }; hook2 "$(j_bash "$IH/.claude/skills/opsx-plan/plan.sh spike exec p S1 -- true")" && ! hook2 "$(j_bash "$P spike exec p S1 -- true")"'
+ok "Install: the installed guard allows its own plan.sh only" 'hook2(){ printf "%s" "$1" | XDG_STATE_HOME=$SP/state "$IH/.claude/skills/opsx-plan/spike-guard.sh" >/dev/null 2>&1; }; hook2 "$(j_bash "$IH/.claude/skills/opsx-plan/plan.sh spike exec p S1 -- true")" && ! hook2 "$(j_bash "$P spike exec p S1 -- true")"'
 ok "Install: other guarded agents still templated (pr-monitor, researcher)" 'grep -qF "$IH/.claude/skills/opsx-pr/monitor-guard.sh" "$IH/.claude/agents/opsx-pr-monitor.md" && grep -qF "$IH/.claude/skills/opsx-questions/webfetch-guard.sh" "$IH/.claude/agents/opsx-researcher.md"'
 mkdir -p "$IH/proj/.opsx/plans/keep" "$IH/.local/state/tmux-opsx/spikes/keep"
 out=$(run_install --uninstall); rc=$?

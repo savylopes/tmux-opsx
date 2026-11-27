@@ -9,7 +9,7 @@
 #   plan.sh answer <plan> <item> | accept <plan> <crit> | criterion add <plan> <crit> <source>   (text on stdin)
 #   plan.sh cover <plan> <crit> <item> covered|partial | attack <plan> <crit> weakened|invalidated
 #   plan.sh continue <plan> [--budget N] [--repo <dir>]
-#   plan.sh spike new|exec|done|abort <plan> <id> ...   (see below)
+#   plan.sh spike probe [--network] | spike new|exec|done|abort <plan> <id> ...   (see below)
 #
 # Plans live in the repository's git-ignored .opsx/plans/: the plan file
 # .opsx/plans/<name>.md (written by the skill, skeleton by `new`) and the state
@@ -70,6 +70,10 @@
 #             ${XDG_STATE_HOME:-~/.local/state}/tmux-opsx/spikes/<project>-<plan>-<id>/
 #             and prints its path. Timeout default 120 s, at most 600. Refused
 #             when the plan already has max-spikes spikes.
+# spike probe [--network]
+#             prints the lines an exec on this host would be logged with
+#             (network, filesystem, unix sockets, processes, isolation:
+#             full|partial), so the approval can show them. Needs no plan.
 # spike exec <plan> <id> -- <command...>
 #             runs the argv without a shell, in the worktree, under the timeout,
 #             stdin from /dev/null, with a scrubbed environment (PATH, scratch
@@ -79,8 +83,15 @@
 #             --net; network: off), every process killed at the end or the
 #             timeout (--pid --fork --kill-child), the filesystem read-only
 #             except the worktree, the scratch dir and git refs/logs and
-#             the worktree's git dir (Landlock), no Unix sockets (seccomp); the
-#             last two through spike-sandbox.py next to this script. The timeout
+#             the worktree's git dir, and of /dev only null, zero, full,
+#             random and urandom (Landlock; below Landlock ABI 3 only with
+#             seccomp denying truncate(2), else "filesystem: partial"), no Unix
+#             sockets and no xattr changes (seccomp); the
+#             last two through spike-sandbox.py next to this script. The
+#             command can re-open its output (/dev/stdout, /dev/stderr); each
+#             file it writes is capped at 1 GiB. The modes of the spike's state
+#             files are restored after it, and an exec that cannot be logged
+#             fails loudly (exit 2). The timeout
 #             and network value in spike.meta are checked again. Appends the
 #             command, what was enforced (isolation: full|partial), the output
 #             (capped at 64 KiB) and the exit code to spikes/<id>/exec.log and
@@ -119,6 +130,9 @@ CRIT_RE='^(G1|C[1-9][0-9]{0,3})$'
 RUN_RE='^[0-9]{8}-[0-9]{6}-[a-z0-9]{4}$'
 TEXT_MAX=1048576
 EXEC_OUT_MAX=65536
+# RLIMIT_FSIZE of an exec (KiB): no file it writes, its output included, grows
+# past 1 GiB (the writer gets SIGXFSZ).
+EXEC_FILE_MAX_KB=1048576
 COPY_MAX=1048576
 COPY_TOTAL_MAX=20971520
 COPY_COUNT_MAX=2000
@@ -180,7 +194,7 @@ repo_root() {
         [ -d "$top" ] || die "the checkout of spike worktree ${rel%%/*} ($top) is gone; pass --repo <dir>."
         printf '%s' "$top"; return 0
       fi
-      die "$d is in an unknown spike worktree; pass --repo <dir>."
+      die "$d is in a spike worktree without a checkout record ($reg, written by spike new; a worktree made before plan.sh kept it, or the record was removed); pass --repo <dir>."
       ;;
   esac
   top=$(git -C "$d" rev-parse --show-toplevel 2>/dev/null) \
@@ -662,6 +676,7 @@ project_name() {
 SD=""
 spike_dir() {
   check_item "$2"
+  [[ $1 =~ $NAME_RE ]] && spike_modes "$1" "$2"
   plan_dir "$1"
   safe_dir "$PD/spikes"; safe_dir "$PD/spikes/$2"
   [ -f "$PD/spikes/$2/spike.meta" ] || die "no spike '$2' in plan $1."
@@ -716,7 +731,7 @@ wt_git_prepare() {
   WT_GIT_PRE=("${UNSHARE[@]+"${UNSHARE[@]}"}")
   WT_GIT_PRE+=(env -i PATH="${PATH:-/usr/bin:/bin}" HOME="$SCRATCH" TMPDIR="$SCRATCH" LANG="${LANG:-C.UTF-8}" GIT_OPTIONAL_LOCKS=0 OPSX_SPIKE_EXEC=1)
   WT_GIT_CONFINED=no
-  if [ "$SB_FS" = yes ] && [ "$SB_SOCK" = yes ] && [ "$UNS_NET" = yes ]; then WT_GIT_CONFINED=yes; fi
+  if [ "$SB_FS_FULL" = yes ] && [ "$SB_SOCK" = yes ] && [ "$UNS_NET" = yes ]; then WT_GIT_CONFINED=yes; fi
 }
 wt_git() {
   local wt=$1 admin common envv=() sb=(); shift
@@ -724,8 +739,8 @@ wt_git() {
   if [ -n "$admin" ] && [ -n "$common" ]; then envv=(GIT_DIR="$admin" GIT_COMMON_DIR="$common" GIT_WORK_TREE="$wt"); fi
   if [ -n "$PY" ]; then
     sb=("$PY" -I "$HERE/spike-sandbox.py" run)
-    [ "$SB_FS" = yes ] && sb+=(--landlock --dev /dev/null)
-    [ "$SB_SOCK" = yes ] && sb+=(--seccomp)
+    [ "$SB_FS" = yes ] && sb_landlock
+    sb_seccomp
     sb+=(--)
   fi
   ( cd -- "$wt" && exec "${WT_GIT_PRE[@]}" "${envv[@]+"${envv[@]}"}" "${sb[@]+"${sb[@]}"}" git -c core.fsmonitor=false "$@" )
@@ -792,16 +807,108 @@ unshare_flags() {
     UNSHARE=(unshare --user --net --); UNS_NET=yes
   fi
 }
-# sandbox_probe: sets PY (absolute python3 or empty), SB_FS and SB_SOCK (yes|no)
-# from spike-sandbox.py probe, which applies each layer in a child to test it.
-PY=""; SB_FS=no; SB_SOCK=no
+# sandbox_probe: sets PY (absolute python3 or empty), LL_ABI (the Landlock ABI,
+# 0 without), SB_FS (yes: Landlock is applied), SB_SOCK (yes: seccomp) and
+# SB_FS_FULL from spike-sandbox.py probe, which applies each layer in a child
+# to test it. Below ABI 3 Landlock does not check truncate(2) by path, so an
+# exec could empty any file the user owns (the guard, settings.json,
+# spike.meta): the filesystem counts as enforced only with ABI 3+, or below
+# when seccomp denies truncate(2) (SB_DENY_TRUNC, --deny-truncate).
+PY=""; SB_FS=no; SB_SOCK=no; SB_FS_FULL=no; SB_DENY_TRUNC=no; LL_ABI=0
 sandbox_probe() {
-  local out
+  local out a
   PY=$(command -v python3 2>/dev/null || true)
   [ -n "$PY" ] && [ -f "$HERE/spike-sandbox.py" ] || { PY=""; return 0; }
   out=$("$PY" -I "$HERE/spike-sandbox.py" probe 2>/dev/null) || return 0
-  case $out in *landlock=[1-9]*) SB_FS=yes ;; esac
+  a=$(printf '%s\n' "$out" | sed -n 's/^landlock=\([0-9]\{1,3\}\)$/\1/p' | head -n 1)
+  LL_ABI=${a:-0}
+  [ "$LL_ABI" -ge 1 ] && SB_FS=yes
   case $out in *seccomp=yes*) SB_SOCK=yes ;; esac
+  if [ "$SB_FS" = yes ] && [ "$LL_ABI" -lt 3 ] && [ "$SB_SOCK" = yes ]; then SB_DENY_TRUNC=yes; fi
+  if [ "$LL_ABI" -ge 3 ] || [ "$SB_DENY_TRUNC" = yes ]; then SB_FS_FULL=yes; fi
+  return 0
+}
+# sb_landlock: the Landlock options of spike-sandbox.py run (to append to sb):
+# every top-level entry of / but /dev as --top, listed here on the host, since
+# inside the user namespace / may not be listable (AppArmor).
+sb_landlock() {
+  local e
+  sb+=(--landlock)
+  for e in /* /.[!.]*; do
+    [ -e "$e" ] || continue
+    case $e in /dev|*$'\n'*) continue ;; esac
+    sb+=(--top "$e")
+  done
+}
+# sb_seccomp: the seccomp options of spike-sandbox.py run (to append to sb).
+sb_seccomp() {
+  [ "$SB_SOCK" = yes ] || return 0
+  sb+=(--seccomp)
+  [ "$SB_DENY_TRUNC" = yes ] && sb+=(--deny-truncate)
+  return 0
+}
+
+# isolation_lines <network yes|no>: after sandbox_probe and unshare_flags, sets
+# netlog, fslog, socklog, proclog and iso, the lines an exec is logged with
+# (also what plan.sh spike probe prints before a spike is approved).
+isolation_lines() {
+  local net=$1 gaps=()
+  if [ "$net" = yes ] && [ "$SB_FS_FULL" = no ]; then netlog="network: on (approved; spike.meta not protected from earlier execs)"
+  elif [ "$net" = yes ]; then netlog="network: on (approved)"
+  elif [ "$UNS_NET" = yes ]; then netlog="network: off"
+  else netlog="network: not enforced"; fi
+  if [ "$SB_FS_FULL" = yes ]; then fslog="filesystem: read-only outside the worktree"
+  elif [ "$SB_FS" = yes ]; then fslog="filesystem: partial (landlock ABI $LL_ABI lacks truncate)"
+  else fslog="filesystem: not enforced"; fi
+  if [ "$SB_SOCK" = yes ]; then socklog="unix sockets: blocked"; else socklog="unix sockets: not enforced"; fi
+  if [ "$UNS_PID" = yes ]; then proclog="processes: killed when the command ends"; else proclog="processes: not enforced"; fi
+  [ "$net" = no ] && [ "$UNS_NET" = no ] && gaps+=(network)
+  [ "$SB_FS_FULL" = no ] && gaps+=(filesystem)
+  [ "$SB_SOCK" = no ] && gaps+=("unix sockets")
+  [ "$UNS_PID" = no ] && gaps+=(processes)
+  if [ "${#gaps[@]}" -eq 0 ]; then iso="isolation: full"
+  else iso="isolation: partial ($(IFS=,; printf '%s' "${gaps[*]}" | sed 's/,/, /g') not enforced)"; fi
+}
+
+# spike probe [--network]: the isolation an exec would get on this host, before
+# any spike exists (for the approval). Needs no plan or repository.
+spike_probe() {
+  local net=no netlog fslog socklog proclog iso
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --network) net=yes; shift ;;
+      *) die "usage: plan.sh spike probe [--network]" ;;
+    esac
+  done
+  sandbox_probe
+  unshare_flags "$net"
+  isolation_lines "$net"
+  printf '%s\n' "$netlog" "$fslog" "$socklog" "$proclog" "$iso"
+}
+
+# spike_modes: an exec can chmod any file the user owns (Landlock has no right
+# for it), e.g. its own exec.log to read-only so later execs go unlogged. Each
+# spike command restores u+rwx on the state directories from the checkout down
+# to the spike and u+rw on its state files, says so on stderr, and records it
+# in SPIKE_MODES_FIXED (the exec log gets a line).
+SPIKE_MODES_FIXED=""
+spike_modes() {
+  local plan=$1 id=$2 d f fixed=()
+  root
+  for d in "$ROOT" "$ROOT/.opsx" "$ROOT/.opsx/plans" "$ROOT/.opsx/plans/$plan" "$ROOT/.opsx/plans/$plan/spikes" "$ROOT/.opsx/plans/$plan/spikes/$id"; do
+    [ -d "$d" ] && [ ! -L "$d" ] && [ -O "$d" ] || continue
+    if [ ! -r "$d" ] || [ ! -w "$d" ] || [ ! -x "$d" ]; then chmod u+rwx -- "$d" 2>/dev/null && fixed+=("$d"); fi
+  done
+  for f in "$ROOT/.opsx/plans/$plan/meta" "$ROOT/.opsx/plans/$plan/spikes/$id/spike.meta" \
+           "$ROOT/.opsx/plans/$plan/spikes/$id/exec.log" "$ROOT/.opsx/plans/$plan/spikes/$id/execs.tsv"; do
+    [ -f "$f" ] && [ ! -L "$f" ] && [ -O "$f" ] || continue
+    if [ ! -r "$f" ] || [ ! -w "$f" ]; then chmod u+rw -- "$f" 2>/dev/null && fixed+=("$f"); fi
+  done
+  if [ "${#fixed[@]}" -gt 0 ]; then
+    SPIKE_MODES_FIXED="$SPIKE_MODES_FIXED${SPIKE_MODES_FIXED:+, }$(printf '%s, ' "${fixed[@]}" | sed 's/, $//')"
+    printf 'plan: warning: restored the mode of %s (changed since the last spike command, e.g. by an exec)\n' "$(one_line "$(printf '%s ' "${fixed[@]}")")" >&2
+  fi
+  return 0
 }
 
 spike_exec() {
@@ -829,7 +936,8 @@ spike_exec() {
   if [ -n "$PY" ]; then
     sb=("$PY" -I "$HERE/spike-sandbox.py" run)
     if [ "$SB_FS" = yes ]; then
-      sb+=(--landlock --write "$(cd -P -- "$wt" && pwd)" --write "$SCRATCH")
+      sb_landlock
+      sb+=(--write "$(cd -P -- "$wt" && pwd)" --write "$SCRATCH")
       # git in the spike may write refs, reflogs and its own worktree admin dir
       # (a branch it makes, moves or deletes is reported by spike done); the
       # objects (no commit, and no object can be deleted), the common config,
@@ -838,32 +946,31 @@ spike_exec() {
       for w in "$admin" "$common/refs" "$common/logs"; do
         [ -n "$w" ] && [ -d "$w" ] && [ ! -L "$w" ] && sb+=(--write "$w")
       done
-      for w in /dev/null /dev/zero /dev/full; do sb+=(--dev "$w"); done
+      # The capture file, so the command can re-open its own output
+      # (> /dev/stdout, tee /dev/stderr); it cannot unlink or replace it.
+      sb+=(--dev "$TMPF")
     fi
-    [ "$SB_SOCK" = yes ] && sb+=(--seccomp)
+    sb_seccomp
     sb+=(--)
   fi
-  if [ "$net" = yes ] && [ "$SB_FS" = no ]; then netlog="network: on (approved; spike.meta not protected from earlier execs)"
-  elif [ "$net" = yes ]; then netlog="network: on (approved)"
-  elif [ "$UNS_NET" = yes ]; then netlog="network: off"
-  else netlog="network: not enforced"; fi
-  if [ "$SB_FS" = yes ]; then fslog="filesystem: read-only outside the worktree"; else fslog="filesystem: not enforced"; fi
-  if [ "$SB_SOCK" = yes ]; then socklog="unix sockets: blocked"; else socklog="unix sockets: not enforced"; fi
-  if [ "$UNS_PID" = yes ]; then proclog="processes: killed when the command ends"; else proclog="processes: not enforced"; fi
-  local gaps=()
-  [ "$net" = no ] && [ "$UNS_NET" = no ] && gaps+=(network)
-  [ "$SB_FS" = no ] && gaps+=(filesystem)
-  [ "$SB_SOCK" = no ] && gaps+=("unix sockets")
-  [ "$UNS_PID" = no ] && gaps+=(processes)
-  if [ "${#gaps[@]}" -eq 0 ]; then iso="isolation: full"
-  else iso="isolation: partial ($(IFS=,; printf '%s' "${gaps[*]}" | sed 's/,/, /g') not enforced)"; fi
+  isolation_lines "$net"
+  # Before the command: the logs must be appendable, or nothing runs.
+  [ -f "$SD/exec.log" ] && [ -w "$SD/exec.log" ] && [ -f "$SD/execs.tsv" ] && [ -r "$SD/execs.tsv" ] && [ -w "$SD/execs.tsv" ] \
+    || die "cannot write the exec log of spike $id ($SD/exec.log, execs.tsv); the command was not run."
   local envv=(PATH="${PATH:-/usr/bin:/bin}" HOME="$SCRATCH" TMPDIR="$SCRATCH" LANG="${LANG:-C.UTF-8}" TERM=dumb OPSX_SPIKE_EXEC=1)
   start=$(date +%s)
-  ( cd -- "$wt" && exec timeout -k 5 "$to" "${UNSHARE[@]+"${UNSHARE[@]}"}" env -i "${envv[@]}" "${sb[@]+"${sb[@]}"}" "$@" ) </dev/null >"$TMPF" 2>&1 || rc=$?
+  # Appended (>>), so a command that re-opens /dev/stdout leaves no NUL hole;
+  # ulimit -f caps each file the command writes (its output, scratch files)
+  # at EXEC_FILE_MAX_KB.
+  ( cd -- "$wt" && ulimit -f "$EXEC_FILE_MAX_KB" 2>/dev/null; exec timeout -k 5 "$to" "${UNSHARE[@]+"${UNSHARE[@]}"}" env -i "${envv[@]}" "${sb[@]+"${sb[@]}"}" "$@" ) </dev/null >>"$TMPF" 2>&1 || rc=$?
   elapsed=$(( $(date +%s) - start ))
   # timeout exits 124, or 137 when the command ignored TERM and was killed.
   if [ "$rc" -eq 137 ] && [ "$elapsed" -ge "$to" ]; then rc=124; fi
-  n=$(( $(wc -l < "$SD/execs.tsv") + 1 ))
+  # The command may have changed the modes of the logs (chmod is not covered
+  # by Landlock): restore them, and fail loudly when the record cannot be made.
+  spike_modes "$plan" "$id"
+  n=$(( $(wc -l < "$SD/execs.tsv" 2>/dev/null || echo 0) + 1 ))
+  local unlogged="plan: the command ran (exit $rc) but could not be logged in $SD/exec.log or execs.tsv; treat spike $id as suspect"
   {
     printf '=== exec %s %s\n' "$n" "$(date -u +%Y-%m-%dT%H:%M:%SZ)"
     printf 'command: %s\n' "$(one_line "$cmdq")"
@@ -874,9 +981,10 @@ spike_exec() {
     [ "$(wc -c < "$TMPF")" -le "$EXEC_OUT_MAX" ] || printf '\n[output truncated at %s bytes]' "$EXEC_OUT_MAX"
     printf '\n--- end output\n'
     if [ "$rc" -eq 124 ]; then printf 'timed out after %ss\n' "$to"; fi
+    if [ -n "$SPIKE_MODES_FIXED" ]; then printf 'warning: modes restored after the command: %s\n' "$(one_line "$SPIKE_MODES_FIXED")"; fi
     printf 'exit: %s\n' "$rc"
-  } >> "$SD/exec.log"
-  printf '%s\t%s\t%s\t%s\t%s\n' "$n" "$rc" "$netlog" "$(one_line "$cmdq")" "$iso" >> "$SD/execs.tsv"
+  } >> "$SD/exec.log" || die "$unlogged."
+  printf '%s\t%s\t%s\t%s\t%s\n' "$n" "$rc" "$netlog" "$(one_line "$cmdq")" "$iso" >> "$SD/execs.tsv" || die "$unlogged."
   head -c "$EXEC_OUT_MAX" "$TMPF" | strip_ctrl || true
   exit "$rc"
 }
@@ -967,7 +1075,10 @@ spike_done() {
     printf 'network approved: %s\n' "$(spike_get network)"
     # What the execs actually ran under (execs.tsv, written by plan.sh).
     if [ -s "$SD/execs.tsv" ]; then
-      awk -F'\t' '{ n[$3]++; if ($5 != "") i[$5]++ } END { s=""; for (k in n) s = s (s=="" ? "" : "; ") k; print "enforced: " s; s=""; for (k in i) s = s (s=="" ? "" : "; ") k; if (s != "") print "enforced: " s }' "$SD/execs.tsv"
+      # In the order the states first appear (stable from run to run).
+      awk -F'\t' '!($3 in n) { n[$3] = 1; s = s (s == "" ? "" : "; ") $3 }
+                  $5 != "" && !($5 in i) { i[$5] = 1; t = t (t == "" ? "" : "; ") $5 }
+                  END { print "enforced: " s; if (t != "") print "enforced: " t }' "$SD/execs.tsv"
     else
       printf 'enforced: no exec\n'
     fi
@@ -1027,10 +1138,11 @@ cmd_spike() {
   set -- "${pre[@]+"${pre[@]}"}" "${rest[@]+"${rest[@]}"}"
   case "$sub" in
     new) spike_new "$@" ;;
+    probe) spike_probe "$@" ;;
     exec) spike_exec "$@" ;;
     done) spike_done "$@" ;;
     abort) spike_abort "$@" ;;
-    *) die "usage: plan.sh spike new|exec|done|abort <plan> <id> ..." ;;
+    *) die "usage: plan.sh spike probe [--network] | spike new|exec|done|abort <plan> <id> ..." ;;
   esac
 }
 

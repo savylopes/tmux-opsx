@@ -4,7 +4,7 @@
     spike-sandbox.py probe
         prints `landlock=<abi>` (0 when unavailable) and `seccomp=yes|no`,
         each tested by applying it in a child process.
-    spike-sandbox.py run [--landlock] [--seccomp] [--write DIR]... [--dev FILE]... -- ARGV...
+    spike-sandbox.py run [--landlock] [--seccomp [--deny-truncate]] [--write DIR]... [--dev FILE]... [--top /ENTRY]... -- ARGV...
         applies the requested layers to itself, closes every inherited file
         descriptor above 2 and execs ARGV in a new session (no controlling
         terminal). As PID 1 of a PID namespace it forks ARGV, forwards TERM,
@@ -13,14 +13,27 @@
         applied stops it with exit 125 before ARGV runs (fail closed).
 
 Layers (Linux only, no privileges, no user namespace needed):
-  --landlock  Landlock: the whole filesystem read-only (read, execute, list),
-              writable only beneath each --write directory; --dev files (e.g.
-              /dev/null) may be opened for writing. Landlock also stops ptrace
-              of processes outside the sandbox.
+  --landlock  Landlock: the filesystem read-only (read, execute, list) except
+              /dev, writable only beneath each --write directory. Of /dev only
+              null, zero and full (read and write) and random and urandom
+              (read) can be opened, so the user's terminals (/dev/pts/*,
+              /dev/tty*), sound and video devices and /dev/shm cannot; each
+              --dev FILE (e.g. the file the output is captured in) may be
+              opened for reading and writing. /dev/stdout and /dev/fd/N resolve
+              to the file behind the descriptor, which is what Landlock checks.
+              Landlock also stops ptrace of processes outside the sandbox.
+              --top /ENTRY names a top-level entry of / to read (plan.sh
+              lists / on the host: inside a user namespace / may not be
+              listable). Below Landlock ABI 3 truncate(2) by path is not checked by
+              Landlock; pass --deny-truncate with --seccomp to close that.
   --seccomp   a seccomp filter: socket(AF_UNIX, ...) and io_uring_setup fail
               with EPERM, and so does every syscall of a foreign ABI (x32,
               32-bit compat), so host Unix sockets (tmux, ssh-agent, D-Bus,
-              docker) cannot be reached.
+              docker) cannot be reached. Setting or removing an extended
+              attribute fails with EOPNOTSUPP (tools treat that as a file
+              system without xattrs). With --deny-truncate, truncate(2) by
+              path fails with EPERM (ftruncate on a descriptor opened for
+              writing, which Landlock checks, still works).
 Run it with `python3 -I` so nothing is imported from the current directory.
 """
 import ctypes
@@ -45,11 +58,19 @@ FS_READ_FILE = 1 << 2
 FS_READ_DIR = 1 << 3
 FS_TRUNCATE = 1 << 14
 FILE_RIGHTS = FS_EXECUTE | FS_WRITE_FILE | FS_READ_FILE | FS_TRUNCATE
+# The device nodes every exec may open (and the rights on each); the rest of
+# /dev is not opened (terminals, sound, video, /dev/shm).
+DEV_DEFAULT = (("/dev/null", FS_WRITE_FILE | FS_READ_FILE | FS_TRUNCATE),
+               ("/dev/zero", FS_WRITE_FILE | FS_READ_FILE | FS_TRUNCATE),
+               ("/dev/full", FS_WRITE_FILE | FS_READ_FILE | FS_TRUNCATE),
+               ("/dev/random", FS_READ_FILE),
+               ("/dev/urandom", FS_READ_FILE))
 
 ARCHES = {
-    # machine: (AUDIT_ARCH, socket nr, io_uring_setup nr, x32 bit check)
-    "x86_64": (0xC000003E, 41, 425, True),
-    "aarch64": (0xC00000B7, 198, 425, False),
+    # machine: (AUDIT_ARCH, socket nr, io_uring_setup nr, x32 bit check,
+    #           truncate nr, setxattr/removexattr family nrs)
+    "x86_64": (0xC000003E, 41, 425, True, 76, (188, 189, 190, 197, 198, 199, 463, 466)),
+    "aarch64": (0xC00000B7, 198, 425, False, 45, (5, 6, 7, 14, 15, 16, 463, 466)),
 }
 
 libc = ctypes.CDLL(None, use_errno=True)
@@ -89,7 +110,24 @@ def handled_fs(abi):
     return h
 
 
-def apply_landlock(writes, devs):
+def top_entries(tops):
+    """The top-level entries of / (but /dev): those listed with --top (plan.sh
+    lists / on the host, since a user namespace may not be allowed to read
+    it) and, when / can be read here, its listing."""
+    names = set()
+    for t in tops:
+        n = t.strip("/")
+        if n and "/" not in n:
+            names.add(n)
+    try:
+        names.update(os.listdir("/"))
+    except OSError:
+        pass
+    names.discard("dev")
+    return sorted(names)
+
+
+def apply_landlock(writes, devs, tops=()):
     abi = landlock_abi()
     if abi < 1:
         raise OSError("Landlock is not available")
@@ -110,27 +148,41 @@ def apply_landlock(writes, devs):
         finally:
             os.close(fd)
 
-    rule("/", FS_EXECUTE | FS_READ_FILE | FS_READ_DIR)
+    # Landlock has no deny rule, so instead of reading "/" as a whole: list
+    # every directory, and read and execute beneath each top-level entry but
+    # /dev, whose nodes come one by one below.
+    rule("/", FS_READ_DIR)
+    for name in top_entries(tops):
+        path = "/" + name
+        try:
+            isdir = os.path.isdir(path)
+            rule(path, FS_EXECUTE | FS_READ_FILE | (FS_READ_DIR if isdir else 0))
+        except OSError:
+            continue  # a dangling link, or an entry that cannot be opened
+    for f, rights in DEV_DEFAULT:
+        if os.path.exists(f) and not os.path.isdir(f):
+            rule(f, rights)
     for d in writes:
         if not os.path.isdir(d):
             raise OSError("not a directory: %s" % d)
         rule(d, handled)
     for f in devs:
-        if os.path.exists(f) and not os.path.isdir(f):
-            rule(f, FILE_RIGHTS)
+        if not os.path.exists(f) or os.path.isdir(f):
+            raise OSError("not a file: %s" % f)
+        rule(f, FILE_RIGHTS)
     no_new_privs()
     if libc.syscall(ctypes.c_long(SYS_LANDLOCK_RESTRICT_SELF), ctypes.c_int(rfd), ctypes.c_uint32(0)) != 0:
         raise OSError("landlock_restrict_self: " + err())
     os.close(rfd)
 
 
-def bpf_program():
+def bpf_program(deny_truncate=False):
     m = platform.machine()
     if platform.system() != "Linux" or m not in ARCHES:
         raise OSError("seccomp filter not built for %s %s" % (platform.system(), m))
-    arch, nr_socket, nr_uring, x32 = ARCHES[m]
+    arch, nr_socket, nr_uring, x32, nr_truncate, nr_xattr = ARCHES[m]
     LD, JEQ, JGE, RET = 0x20, 0x15, 0x35, 0x06
-    ALLOW, EPERM = 0x7FFF0000, 0x00050000 | 1
+    ALLOW, EPERM, ENOTSUP = 0x7FFF0000, 0x00050000 | 1, 0x00050000 | 95
     # (code, jt-label, jf-label, k); labels resolve to the next instruction (None)
     # or to "allow" / "deny" / "arg".
     prog = [("ld", None, None, 4),                       # seccomp_data.arch
@@ -138,13 +190,18 @@ def bpf_program():
             ("ld", None, None, 0)]                       # seccomp_data.nr
     if x32:
         prog.append(("jge", "deny", None, 0x40000000))  # x32 ABI
-    prog += [("jeq", "deny", None, nr_uring),
-             ("jeq", "arg", "allow", nr_socket),
+    prog.append(("jeq", "deny", None, nr_uring))
+    if deny_truncate:
+        prog.append(("jeq", "deny", None, nr_truncate))
+    for nr in nr_xattr:
+        prog.append(("jeq", "notsup", None, nr))
+    prog += [("jeq", "arg", "allow", nr_socket),
              ("label:arg",),
              ("ld", None, None, 16),                     # args[0] low 32 bits
              ("jeq", "deny", "allow", 1),                # AF_UNIX
              ("label:allow",), ("ret", None, None, ALLOW),
-             ("label:deny",), ("ret", None, None, EPERM)]
+             ("label:deny",), ("ret", None, None, EPERM),
+             ("label:notsup",), ("ret", None, None, ENOTSUP)]
     labels, ins = {}, []
     for p in prog:
         if p[0].startswith("label:"):
@@ -160,8 +217,8 @@ def bpf_program():
     return out, len(ins)
 
 
-def apply_seccomp():
-    code, n = bpf_program()
+def apply_seccomp(deny_truncate=False):
+    code, n = bpf_program(deny_truncate)
     buf = ctypes.create_string_buffer(code)
     fprog = struct.pack("=HxxxxxxQ", n, ctypes.addressof(buf))
     fbuf = ctypes.create_string_buffer(fprog)
@@ -185,11 +242,11 @@ def try_in_child(fn):
 
 def probe():
     abi = landlock_abi()
-    if abi and not try_in_child(lambda: apply_landlock([], ["/dev/null"])):
+    if abi and not try_in_child(lambda: apply_landlock([], [])):
         abi = 0
 
     def sc():
-        apply_seccomp()
+        apply_seccomp(True)
         import socket
         try:
             socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
@@ -202,26 +259,30 @@ def probe():
 
 
 def run(args):
-    ll = sc = False
-    writes, devs = [], []
+    ll = sc = dt = False
+    writes, devs, tops = [], [], []
     while args and args[0] != "--":
         a = args.pop(0)
         if a == "--landlock":
             ll = True
         elif a == "--seccomp":
             sc = True
-        elif a in ("--write", "--dev") and args:
-            (writes if a == "--write" else devs).append(args.pop(0))
+        elif a == "--deny-truncate":
+            dt = True
+        elif a in ("--write", "--dev", "--top") and args:
+            {"--write": writes, "--dev": devs, "--top": tops}[a].append(args.pop(0))
         else:
             die("unknown option %s" % a)
+    if dt and not sc:
+        die("--deny-truncate needs --seccomp")
     if not args or len(args) < 2:
         die("usage: spike-sandbox.py run [options] -- ARGV...")
     argv = args[1:]
     try:
         if ll:
-            apply_landlock(writes, devs)
+            apply_landlock(writes, devs, tops)
         if sc:
-            apply_seccomp()
+            apply_seccomp(dt)
     except Exception as e:  # any failure: fail closed
         die("cannot apply the sandbox (%s); the command was not run" % e)
     os.closerange(3, 65536)
@@ -281,7 +342,7 @@ def main():
     elif a[:1] == ["run"]:
         run(a[1:])
     else:
-        die("usage: spike-sandbox.py probe | run [--landlock] [--seccomp] [--write DIR]... [--dev FILE]... -- ARGV...")
+        die("usage: spike-sandbox.py probe | run [--landlock] [--seccomp [--deny-truncate]] [--write DIR]... [--dev FILE]... [--top /ENTRY]... -- ARGV...")
 
 
 if __name__ == "__main__":

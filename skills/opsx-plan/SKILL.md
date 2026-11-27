@@ -127,7 +127,8 @@ A spike settles a question only running code can answer. Before each spike, chec
 - the command (run through `plan.sh spike exec`);
 - the pass and fail criterion;
 - network: no (default) or yes;
-- the time limit: default 120 s, at most 600 s.
+- the time limit: default 120 s, at most 600 s;
+- the isolation this host enforces: the lines `"$PL" spike probe [--network]` prints (`--network` when the plan asks for network). With `isolation: partial (...)` say plainly which layer is missing and what the command could then do outside its worktree.
 
 Then offer `run | edit | skip` (buttons where the CLI has a question tool). **No spike runs without `run`.** `edit` changes the plan and asks again. `skip` leaves the question `needs-human` with the reason `spike skipped`, and it comes back to the user in step 7.
 

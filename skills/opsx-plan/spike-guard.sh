@@ -26,13 +26,18 @@
 #                     worktree, under the spike's timeout and network rule.
 # Everything else, and a payload that cannot be parsed, is denied with exit 2
 # and a reason on stderr, which Claude Code shows the subagent and blocks the
-# tool call.
+# tool call. An allowed call prints `allow` on stdout and exits 0: the hook
+# command (agents/opsx-spike.md) is
+#   test "$(bash <guard>)" = allow || exit 2
+# so a guard that is missing, unreadable, emptied or cut short (truncate(2)
+# by an exec on a host without full Landlock) blocks instead of allowing.
 #
 # What exec runs (a script such as bash probe.sh, or any other argv) is not
 # checked here: plan.sh spike exec confines it (Landlock, seccomp, namespaces
 # where the host allows them; README, "Gaps").
 set -u
 
+allow() { printf 'allow\n'; exit 0; }
 deny() { printf 'spike-guard: %s; ops-spike may only write inside its spike worktree and run plan.sh spike exec\n' "$1" >&2; exit 2; }
 
 command -v jq >/dev/null 2>&1 || deny "jq is missing, cannot read the hook payload"
@@ -50,7 +55,7 @@ canon() {
 }
 
 case $tool in
-  Read|Glob|Grep) exit 0 ;;
+  Read|Glob|Grep) allow ;;
 
   Write|Edit)
     fp=$(printf '%s' "$payload" | jq -r 'if (.tool_input.file_path | type) == "string" then .tool_input.file_path else empty end' 2>/dev/null) \
@@ -90,7 +95,7 @@ case $tool in
       "$common"/worktrees/?*) ;;
       *) deny "$wt is a spike worktree of another repository" ;;
     esac
-    exit 0
+    allow
     ;;
 
   Bash)
@@ -118,7 +123,7 @@ case $tool in
     [ -f "$prog" ] || deny "plan.sh path does not exist: ${prog:0:200}"
     pdir=$(cd -- "$(dirname -- "$prog")" 2>/dev/null && pwd -P) || deny "cannot resolve ${prog:0:200}"
     [ "$pdir/$(basename -- "$prog")" = "$here/plan.sh" ] || deny "not the installed plan.sh ($here/plan.sh): ${prog:0:200}"
-    exit 0
+    allow
     ;;
 
   *) deny "tool $tool is not allowed" ;;

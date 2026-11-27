@@ -307,6 +307,45 @@ Where the host allows it, `plan.sh spike exec` SHALL block the creation of Unix 
 - **WHEN** a spike runs `plan.sh spike exec p S1 -- true` and `plan.sh spike done`
 - **THEN** `execs.tsv` has the isolation field, and `result.md` shows each exec's network and isolation state
 
+### Requirement: Spike exec devices and output
+Where the host has Landlock, an exec SHALL be able to open, of `/dev`, only `null`, `zero`, `full`, `random` and `urandom`, so the user's terminals (`/dev/pts/*`) cannot be opened. It SHALL be able to re-open its own output through `/dev/stdout` and `/dev/stderr`.
+
+#### Scenario: Host terminal out of reach
+- **WHEN** the caller opens a pseudo-terminal and a spike exec tries to open its slave `/dev/pts/<n>` for reading, on a host with Landlock
+- **THEN** the open fails with `EACCES` and the terminal's modes are unchanged
+
+#### Scenario: Output re-opened
+- **WHEN** a spike runs `plan.sh spike exec p S1 -- sh -c 'echo hi > /dev/stdout; echo rc=$?'`
+- **THEN** the exec prints `hi` and `rc=0`
+
+### Requirement: Spike filesystem below Landlock ABI 3
+Below Landlock ABI 3, which does not check `truncate(2)`, `plan.sh spike exec` SHALL log `filesystem: read-only outside the worktree` only when its seccomp filter denies `truncate(2)`. Otherwise it SHALL log `filesystem: partial (landlock ABI <n> lacks truncate)` and `isolation: partial (...)` naming the filesystem.
+
+#### Scenario: ABI 2 without seccomp
+- **WHEN** an exec runs with Landlock ABI 2 and no seccomp
+- **THEN** the exec log has `filesystem: partial (landlock ABI 2 lacks truncate)` and an `isolation: partial` line that names the filesystem
+
+### Requirement: Spike exec always logged
+`plan.sh spike exec` SHALL restore the modes of the spike's state files after the command and log that it did. It SHALL refuse to run the command when the exec log cannot be written, and SHALL exit 2 when the record of an exec that ran cannot be written.
+
+#### Scenario: Exec chmods its logs
+- **WHEN** an exec runs `chmod 444` on its own `exec.log` and `execs.tsv`, another exec runs, and `plan.sh spike done` runs
+- **THEN** both execs are in `exec.log`, `execs.tsv` and `result.md`, and the exec log records the restored modes
+
+### Requirement: Spike isolation shown before approval
+`plan.sh spike probe [--network]` SHALL print the network, `filesystem:`, `unix sockets:`, `processes:` and `isolation:` lines an exec on this host would be logged with. The skill SHALL show them with the spike plan before `run | edit | skip`.
+
+#### Scenario: Probe before approval
+- **WHEN** `plan.sh spike probe` runs, with no plan
+- **THEN** it exits 0 and prints five lines, the last `isolation: full` or `isolation: partial (...)`
+
+### Requirement: Spike hook fails closed
+The `ops-spike` hook command SHALL allow a tool call only when the guard prints `allow` and exits 0, so a guard that is missing, unreadable, emptied or cut short blocks the call with exit 2.
+
+#### Scenario: Emptied guard blocks
+- **WHEN** the installed `spike-guard.sh` is emptied and the installed hook command runs on a `Bash` call
+- **THEN** it exits 2
+
 ### Requirement: Spike meta checked on read
 `plan.sh spike exec` SHALL refuse with exit 2, without running the command, when the timeout in `spike.meta` is not 1-600 or the network value is not `yes` or `no`. `spike exec` and `spike done` SHALL refuse when the worktree's `.git` file no longer names the gitdir recorded at `spike new`; `spike abort` SHALL still close such a spike.
 

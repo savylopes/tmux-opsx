@@ -2346,26 +2346,32 @@ agent_model_for() {
 # ops-spike), written into the
 # frontmatter hook `command:` that names a guard (shell-quoted, inside a YAML
 # single-quoted string). A source command of the form
-# "bash <guard> || exit 2" (ops-spike) keeps that form: a guard that cannot be
+# "bash <guard> || exit 2" keeps that form: a guard that cannot be
 # run (its mode changed, say) then blocks the tool call (exit 2) instead of
-# failing open with another exit code.
+# failing open with another exit code. The ops-spike form
+# 'test "$(bash <guard>)" = allow || exit 2' also blocks when the guard was
+# emptied or cut short (it prints allow only when it allows the call).
 install_claude_agent() {
-  local src=$1 dest=$2 model=${3:-inherit} guard=${4:-} gq="" gqc="" tmp
+  local src=$1 dest=$2 model=${3:-inherit} guard=${4:-} gq="" gqc="" gqt="" tmp
   tmp=$(mktemp 2>/dev/null || mktemp -t tmuxopsx) || die "could not create a temp file"
   if [ -n "$guard" ]; then
     local sq="'"
     gq=$(printf '%q' "$guard")
     gqc="bash $gq || exit 2"
+    gqt="test \"\$(bash $gq)\" = allow || exit 2"
     gq="$sq${gq//$sq/$sq$sq}$sq"
     gqc="$sq${gqc//$sq/$sq$sq}$sq"
+    gqt="$sq${gqt//$sq/$sq$sq}$sq"
   fi
   # ENVIRON, not -v: awk -v would expand backslash escapes in the value.
-  OPSX_AGENT_MODEL="$model" OPSX_AGENT_GUARD="$gq" OPSX_AGENT_GUARD_CLOSED="$gqc" awk '
-    BEGIN { m = ENVIRON["OPSX_AGENT_MODEL"]; g = ENVIRON["OPSX_AGENT_GUARD"]; gc = ENVIRON["OPSX_AGENT_GUARD_CLOSED"] }
+  OPSX_AGENT_MODEL="$model" OPSX_AGENT_GUARD="$gq" OPSX_AGENT_GUARD_CLOSED="$gqc" OPSX_AGENT_GUARD_TOKEN="$gqt" awk '
+    BEGIN { m = ENVIRON["OPSX_AGENT_MODEL"]; g = ENVIRON["OPSX_AGENT_GUARD"]; gc = ENVIRON["OPSX_AGENT_GUARD_CLOSED"]; gt = ENVIRON["OPSX_AGENT_GUARD_TOKEN"] }
     /^---$/ { n++
               if (n == 2 && !done) { print "model: " m; done=1 }
               print; next }
     n == 1 && /^model:/ { if (!done) { print "model: " m; done=1 }; next }
+    n == 1 && g != "" && /^ *command: "?test .*bash .*(monitor|webfetch|spike)-guard\.sh.*= allow \|\| exit 2.?$/ {
+      match($0, /^ *command: /); print substr($0, 1, RLENGTH) gt; next }
     n == 1 && g != "" && /^ *command: "?bash .*(monitor|webfetch|spike)-guard\.sh \|\| exit 2.?$/ {
       match($0, /^ *command: /); print substr($0, 1, RLENGTH) gc; next }
     n == 1 && g != "" && /^ *command: .*(monitor|webfetch|spike)-guard\.sh.?$/ {
