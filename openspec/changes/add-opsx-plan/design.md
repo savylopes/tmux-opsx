@@ -1,0 +1,116 @@
+# Design
+
+## Context
+
+See proposal.md for the motivation. The pieces this change builds on:
+
+- `skills/opsx-questions/questions.sh` and `reference.md`, the engine behind `/opsx-answer`, `/opsx-challenge` and `/opsx-settle`:
+  - extraction, the coverage check, `cite` and `url`;
+  - runs under `.opsx/questions/<run-id>/`;
+  - `record` and `status` (per-question `subagents=` and a `coverage` line).
+- `agents/opsx-researcher.md` (`ops-researcher`): read-only, with no shell. That is why a proof of concept needs a new agent.
+- `skills/opsx-task/opsx-task.sh`: `key`, `name` and `find`, and the `/opsx-task` session where `/opsx:explore` happens.
+- `install.sh`:
+  - `install_claude_agent`, which templates a guard path into a hook `command:` that matches `(monitor|webfetch)-guard.sh`;
+  - `install_cursor_agent`, `install_opencode_agent`, `install_codex_agent` and `install_gemini_readonly_agent`;
+  - `questions_skill_roots`, the six skill roots.
+- `skills/opsx-pr/monitor-guard.sh`, which works as an allow-list `PreToolUse` guard for one Bash command shape.
+
+## Goals / Non-Goals
+
+**Goals**
+- One inline pass that leaves a plan file `/opsx:propose` can start from.
+- A hard, inspectable subagent budget, enforced by `plan.sh fits` before every run and spike.
+- Spikes that cannot write outside their worktree or run arbitrary shell on Claude Code.
+
+**Non-Goals**
+- A new research engine or new verdict vocabularies: the plan reuses settle and challenge runs.
+- Dev-container spikes, spikes with a branch, or spikes that persist.
+- Writing back to tickets or OpenSpec artifacts.
+
+## Decisions
+
+### D1. Orchestrate the engine, not the skills
+The plan does its own framing, one coverage check (mode `plan`) and one confirmation. It then calls `questions.sh run new settle|challenge` directly and follows `reference.md` for briefs and validation. It does not invoke `/opsx-settle` or `/opsx-challenge`.
+- **Why:** invoking the skills would run their coverage check and their confirmation again for every batch, and their `--max 6` per run would surface as repeated prompts.
+- **Alternative:** nest the skills. Rejected for the duplicate checkpoints and because the budget could not see inside them.
+- **How batches work:** a list of more than 6 items is split into runs of at most 6, each linked to the plan.
+
+### D2. Budget comes from the runs, not from the skill's memory
+`plan.sh budget` recomputes `used` every time:
+- the `subagents=` of every question line and the `coverage` line of each linked run's `questions.sh status`;
+- `plan.sh charge` entries;
+- the spikes that ran.
+
+The plan's own coverage check is charged once with `plan.sh charge`. The runs it then creates are made with `--coverage-rounds-run 0 --coverage-subagents 0`, so nothing is counted twice. (`questions.sh run new` accepts 0 for both, which is its default when no coverage ran.)
+- **Why:** the skill is an LLM, and a counter it keeps in its head drifts. The numbers `questions.sh` already records are the ground truth.
+- **Alternative:** a running counter that the skill increments. Rejected because it drifts.
+
+### D3. Worst-case estimate, checked before each run
+- `estimate settle` is `3*N*R`: every round can need an answer plus two challengers.
+- `estimate challenge` is `2*N`: one challenge plus one retry of a malformed result.
+
+Before each run the skill calls `plan.sh fits <plan> <estimate>`. When that fails it first tries a smaller batch, then settle with fewer rounds (`--rounds` down to 1), and only then records the items as not covered.
+- **Why:** budgets that overrun are the main risk the user named. A worst-case check means the cap is never exceeded, even though it leaves some budget unused.
+
+### D4. Spike evidence is an ordinary file
+`spike done` copies the files into `.opsx/plans/<plan>/spikes/<id>/`, inside the repository and outside the worktree. The spike's output and `result.md` are therefore citable with the existing `questions.sh cite --`, and challengers can attack a spike's answer like any other. User answers work the same way (`answers/<id>.md`).
+- **Why:** no new evidence kind is needed, so ops-researcher and question-research stay unchanged.
+- **Alternative:** add `spike:` and `user:` evidence kinds to `questions.sh`. Rejected: they would change a 37-requirement capability for no gain.
+
+### D5. Spike isolation layers
+1. User approval of a spike plan.
+2. A detached worktree of `HEAD` in the state directory, not under the repository, so a stray write cannot land in the checkout.
+3. `plan.sh spike exec` as the only shell. It runs `timeout`, and without `--network` it uses `unshare --user --net` (the command runs with network off) when that works on the host. Otherwise it runs the command and logs `network: not enforced`.
+4. On Claude Code, `spike-guard.sh`:
+   - allows `Write`/`Edit` only under an existing worktree, after `realpath`;
+   - allows `Bash` only for `<installed plan.sh> spike exec <plan> <id> -- …`, with no `;`, `&`, `|`, backticks, `$`, `<`, `>` or newline anywhere in the command.
+
+   The arguments after `--` reach `exec` as an argv, and exec runs them without a shell. A spike that needs a pipeline writes a script file and execs `bash script.sh`, which runs inside the worktree under the timeout and network rule.
+5. No commit or push. The worktree is detached, and `spike done` removes it.
+- **Why:** the whole layering mirrors the `monitor-guard.sh` pattern that already works in production.
+- **Known gap:** the guard cannot stop `bash script.sh` from writing outside the worktree once it runs. The approval (the user sees the planned files and command) and the timeout are the controls there. This is stated in the README.
+
+### D6. Spike state lives outside the repository
+Worktrees go to `${XDG_STATE_HOME:-~/.local/state}/tmux-opsx/spikes/<project>-<plan>-<id>/`, where `<project>` is the basename of the main checkout. The guard trusts only paths under that directory that `git worktree list` of some repository reports. In practice the guard checks for a `.git` file inside the candidate directory under the spikes root, which keeps it fast and needs no repository argument.
+
+### D7. Names follow `/opsx-task`
+When the plan runs in an `/opsx-task` session, the skill passes the task's source to `opsx-task.sh find`, so the plan name equals the task name (`MED-43`). Otherwise it proposes 2-4 kebab-case words. `plan.sh new` validates `[A-Za-z0-9-]{1,30}` and appends `-2`, `-3` when another source owns the name. The plan keeps its `source:` in `.opsx/plans/<name>/meta`.
+
+### D8. Models and per-CLI agent forms
+- `models.conf` gains `claude.spike = sonnet`, plus `agent.spike` and `opencode.spike` set to `inherit`. `spike`, like `pr-monitor`, has no `--<agent>-model` flag, because it is not an `/opsx-run` agent: `opsx-window.sh`'s flag list is not extended. `install_claude_agent` is called with the `spike-guard.sh` path, and its awk pattern widens to `(monitor|webfetch|spike)-guard\.sh`.
+- OpenCode uses `install_opencode_agent` with a new mode, `spike`, that writes `permission: { edit: allow, bash: { "*": deny, "<plan.sh> spike exec*": allow }, task: deny }`.
+- Cursor uses `install_cursor_agent` without `readonly`.
+- No agent is installed for Codex or Gemini, which the parent handles itself.
+
+### D9. Derived rounds stay inside the evidence
+A follow-up enters the list only with an evidence item that passes `cite --`, the same rule as coverage gaps. So a researcher's speculation cannot steer the plan. Follow-ups other than spike candidates do not stop for the user: they are researched within budget and shown in the final report. This keeps checkpoints to two plus one per spike.
+
+### D10. The conclusion is checked against the task before it is ready
+The user's requirement is that the plan matches the task, stays in scope and meets every criterion. A plan that answers many questions but misses an acceptance criterion is not ready for `/opsx:propose`.
+- **Criteria are data.** At framing, the goal (`G1`) and the acceptance criteria (`C<n>`) are stored with `plan.sh criterion add`. They come from the ticket's acceptance criteria and Definition of Done, the `/opsx-task` brief's `## Acceptance criteria`, or the conversation. When there are none, the skill derives them from the goal and scope, and the user confirms them at checkpoint 1.
+- **The matrix is mechanical.**
+  - `plan.sh cover` records which items satisfy which criterion.
+  - `plan.sh scope` marks an item `in` or `out`. Out-of-scope findings are kept, not dropped silently, in `## Found out of scope`, and they do not feed the proposal.
+  - `plan.sh conformance` prints the matrix from those records.
+- **The check is independent.** The parent fills the matrix, so it would be grading its own work. One fresh `ops-researcher` per criterion therefore attacks the claim "the plan satisfies C<n> through <items>" in the existing `challenge A (internal)` stance, with the plan file and the task input and without the parent's rationale. These checks run as one linked challenge run (`2*criteria` in the estimate), and each validated attack is recorded with `plan.sh attack <plan> <crit> weakened|invalidated`, which downgrades the criterion.
+  - **Alternative:** a new `conformance` stance in ops-researcher. Rejected because the challenge stance already expresses "try to invalidate this claim", and adding a stance would change question-research.
+- **Hard gate.** `plan.sh ready` passes only when every criterion is `covered` or explicitly accepted by the user (`plan.sh accept`, with the reason saved as a citable answer file). The propose command is printed only after that. When the budget runs out before conformance, the conformance check is itself recorded as not covered, and `--continue` runs it.
+
+## Risks / Trade-offs
+
+- [The worst-case estimate leaves budget unused] → `--continue` with the leftover. The report shows `left=`.
+- [`unshare` is unavailable (for example under AppArmor's unprivileged-userns restriction on Ubuntu 24.04)] → The log records `network: not enforced`, and the report shows it next to the spike's verdict.
+- [The Cursor subagent has no guard] → It is documented. The approval still shows the exact command, and `plan.sh spike exec` still applies the timeout.
+- [A spike script can still write outside the worktree] → The approval names the files and the command. The worktree lives outside the repository. The gap is documented (D5).
+- [A ticket's acceptance criteria are vague, so every criterion looks covered] → The independent challenge per criterion and the user's confirmation of the criteria at checkpoint 1. Derived criteria are tagged as such.
+- [A plan run inside a large repository can make many runs under `.opsx/questions/`] → They are git-ignored, and the plan lists its run ids.
+- [Uncommitted local edits to `install.sh` and `README.md` on main] → Land merges only the change branch. Any conflict with the working tree shows up at land time and is resolved there.
+
+## Migration Plan
+
+This change is purely additive. `./install.sh` installs the new skill and agent, `--skip-plan` opts out, and uninstall removes them. Existing skills are unchanged, apart from one row in `reference.md`.
+
+## Open Questions
+
+- Should a later version offer `--spike-in dev` to run spikes in the `opsx dev` container? This is deferred, and the `spike exec` interface would not change.

@@ -1,0 +1,370 @@
+## ADDED Requirements
+
+### Requirement: Plan skill entry point
+The repo SHALL ship `skills/opsx-plan/SKILL.md` with the trigger `/opsx-plan [input] [--budget N] [--rounds N] [--max-spikes N] [--continue]`. `--budget` SHALL default to 40, `--rounds` to 2 and `--max-spikes` to 3. The SKILL.md SHALL locate `plan.sh`, `questions.sh` and `opsx-task.sh` in the installed skill folders of all five CLIs.
+
+#### Scenario: Usage and defaults documented
+- **WHEN** `skills/opsx-plan/SKILL.md` is read
+- **THEN** its frontmatter has `name: opsx-plan` and `trigger: /opsx-plan`, and its usage names `--budget` (default 40), `--rounds` (default 2), `--max-spikes` (default 3) and `--continue`
+
+### Requirement: Plan runs inline
+The plan SHALL run in the session that invokes it, with no new tmux window or session, so that the conversation that came before (for example `/opsx:explore` in an `/opsx-task` session) is its context. Subagents SHALL see that conversation only through briefs.
+
+#### Scenario: No window is created
+- **WHEN** `skills/opsx-plan/SKILL.md` is read
+- **THEN** it says the plan runs inline in the current session, and it does not call `opsx-window.sh` or `opsx-task.sh start`
+
+### Requirement: Plan pipeline order
+The skill SHALL run these steps in order: framing, coverage check, checkpoint 1, research, derived rounds, conformance check, checkpoint 2, and finally the plan file with the ready gate.
+
+#### Scenario: Steps in order
+- **WHEN** `skills/opsx-plan/SKILL.md` is read
+- **THEN** its steps name framing, coverage, checkpoint 1, research, derived rounds, the conformance check, checkpoint 2 and the plan file, in that order
+
+### Requirement: Plan input and framing
+The input SHALL be resolved as in question-research: a change name, a ticket key or URL, a file, free text, or the conversation. Framing SHALL turn it into a goal, a scope (in and out), open questions, decisions and spike candidates.
+
+#### Scenario: Framing documented
+- **WHEN** `skills/opsx-plan/SKILL.md` is read
+- **THEN** its framing step lists the five input forms and produces a goal, an in and out scope, open questions, decisions and spike candidates
+
+### Requirement: Plan coverage mode
+`skills/opsx-questions/reference.md` SHALL list a `plan` coverage mode whose kinds are `open` and `decision`. `/opsx-plan` SHALL use that mode for its coverage check before checkpoint 1.
+
+#### Scenario: Plan row in the reference
+- **WHEN** the coverage mode table in `skills/opsx-questions/reference.md` is read
+- **THEN** it has a `plan` row whose kinds are `open` and `decision`
+
+### Requirement: Checkpoint 1 confirms list and cost
+Before any research subagent or spike starts, the skill SHALL show the goal, the scope, the criteria, the numbered items with their tag (`[open]`, `[decision]`, `[spike]`) and source, and the worst-case estimate from `plan.sh estimate`. It SHALL then wait until the user confirms, edits, removes or adds items.
+
+#### Scenario: Nothing runs before confirmation
+- **WHEN** `skills/opsx-plan/SKILL.md` is read
+- **THEN** it says no research subagent and no spike starts before the user confirms the list and the estimate
+
+### Requirement: Research reuses the question engine
+The plan SHALL research open questions through `questions.sh run new settle` runs and decisions through `questions.sh run new challenge` runs. It SHALL follow `reference.md` for briefs, the untrusted-input rules, validation and recording. It SHALL NOT repeat the coverage check or the confirmation of `/opsx-settle` and `/opsx-challenge`.
+
+#### Scenario: Engine reuse documented
+- **WHEN** `skills/opsx-plan/SKILL.md` is read
+- **THEN** it creates settle runs for open questions and challenge runs for decisions, and points to `reference.md` for briefs and validation
+
+### Requirement: Runs are linked to the plan
+Every `questions.sh` run the plan creates SHALL be linked to it with `plan.sh link <plan> <run-id>` right after it is created. `link` SHALL refuse a run id that does not exist under `.opsx/questions/`.
+
+#### Scenario: Runs are linked
+- **WHEN** `plan.sh link <plan> <run-id>` is run for a run that exists under `.opsx/questions/`
+- **THEN** it exits 0, and `plan.sh status <plan>` lists that run id
+
+#### Scenario: Unknown run refused
+- **WHEN** `plan.sh link <plan> no-such-run` is run
+- **THEN** it exits non-zero and the plan's run list is unchanged
+
+### Requirement: Plan names and state
+`plan.sh new <name> --source <source> [--budget N] [--rounds N] [--max-spikes N]` SHALL create `.opsx/plans/<name>/` (state) and `.opsx/plans/<name>.md` (the plan file skeleton). It SHALL add `.opsx/plans/` to the repository `.gitignore` once, and print the name. Names SHALL match `[A-Za-z0-9-]{1,30}`.
+
+#### Scenario: New plan
+- **WHEN** `plan.sh new med-43 --source ticket:MED-43 --budget 40 --rounds 2 --max-spikes 3` runs in a scratch git repo
+- **THEN** it prints `med-43`, `.opsx/plans/med-43.md` exists, and `.gitignore` contains `.opsx/plans/` exactly once after a second plan is created
+
+#### Scenario: Unsafe name refused
+- **WHEN** `plan.sh new '../x' --source text:x` runs
+- **THEN** it exits 2 and creates nothing
+
+### Requirement: Plan name collisions
+A name that already belongs to another source SHALL get `-2`, `-3`, and so on. `plan.sh new` with the same name and the same source SHALL refuse to overwrite and point to `--continue`.
+
+#### Scenario: Other source gets a suffix
+- **WHEN** `plan.sh new med-43 --source text:other` runs after a plan `med-43` with source `ticket:MED-43` exists
+- **THEN** it prints `med-43-2`
+
+#### Scenario: Same source again
+- **WHEN** `plan.sh new med-43 --source ticket:MED-43` runs a second time
+- **THEN** it exits non-zero with a message naming `--continue`, and the existing plan is unchanged
+
+### Requirement: Budget accounting
+`plan.sh budget <plan>` SHALL print `budget=<b> used=<u> left=<l>`. `used` SHALL be the sum of:
+- the `subagents=` of the question lines and of the `coverage` line of every linked run's `questions.sh status`;
+- the amounts recorded with `plan.sh charge <plan> <n>`;
+- the number of spikes that ran.
+
+#### Scenario: Used sums linked runs and spikes
+- **WHEN** a plan has one linked run whose status lines sum to `subagents=5` with coverage `subagents=2`, one `plan.sh charge <plan> 3`, and one finished spike
+- **THEN** `plan.sh budget <plan>` prints `used=11`
+
+### Requirement: Worst-case estimate
+`plan.sh estimate settle|challenge --questions N [--rounds R]` SHALL print the worst-case number of subagents: `3*N*R` for settle and `2*N` for challenge.
+
+#### Scenario: Estimate
+- **WHEN** `plan.sh estimate settle --questions 4 --rounds 2` runs
+- **THEN** it prints `24`
+
+### Requirement: Budget fit check
+`plan.sh fits <plan> <n>` SHALL exit 0 when `<n>` is at most `left`, and 1 otherwise. The skill SHALL NOT start a run or a spike that `fits` rejects. It SHALL instead record the items with `plan.sh uncovered <plan> <item-id> <reason>`.
+
+#### Scenario: Run over budget is refused
+- **WHEN** `plan.sh fits <plan> 30` runs on a plan with `left=12`
+- **THEN** it exits 1
+
+#### Scenario: Not covered listed
+- **WHEN** `plan.sh uncovered p Q5 'budget: needs 18, left 7'` runs
+- **THEN** `plan.sh status p` lists `Q5` as not covered with that reason
+
+### Requirement: Derived follow-ups
+After a research round, the skill MAY add follow-up questions or decisions that the validated answers raise. A follow-up SHALL enter the list only with an evidence item that passes `questions.sh cite --`, and SHALL carry the source `derived:<round>`. Spike candidates among the follow-ups SHALL go through spike approval. Other follow-ups SHALL be listed in the final report.
+
+#### Scenario: Follow-up rule documented
+- **WHEN** `skills/opsx-plan/SKILL.md` is read
+- **THEN** it defines the `derived:<round>` source and the `cite --` check for follow-ups
+
+### Requirement: Derived rounds stop
+The skill SHALL stop deriving when a round adds no surviving item, after `--rounds` derived rounds, or when the next run does not fit the budget.
+
+#### Scenario: Stop conditions documented
+- **WHEN** `skills/opsx-plan/SKILL.md` is read
+- **THEN** it names the three stop conditions of the derived rounds
+
+### Requirement: Task criteria recorded at framing
+During framing the skill SHALL record the goal as `G1` and every acceptance criterion as `C1`, `C2`, ... with `plan.sh criterion add <plan> <crit-id> <source>`, the text on stdin. `plan.sh criterion add` SHALL refuse any other id with exit 2.
+
+#### Scenario: Criteria stored
+- **WHEN** `printf 'Rate limit is per API key' | plan.sh criterion add p C1 ticket:MED-43` runs
+- **THEN** `plan.sh conformance p` lists `C1` with state `missing` and that text
+
+#### Scenario: Bad criterion id
+- **WHEN** `printf x | plan.sh criterion add p X1 text` runs
+- **THEN** it exits 2 and stores nothing
+
+### Requirement: Criteria sources
+Criteria SHALL come from the ticket's acceptance criteria and Definition of Done, the `/opsx-task` brief's `## Acceptance criteria`, or the conversation. When the input has none, the skill SHALL derive criteria from the goal and scope, tag them `[derived criterion]`, and have the user confirm them at checkpoint 1.
+
+#### Scenario: Derived criteria documented
+- **WHEN** `skills/opsx-plan/SKILL.md` is read
+- **THEN** it names the criteria sources and the `[derived criterion]` tag confirmed at checkpoint 1
+
+### Requirement: Conformance matrix
+For each criterion the skill SHALL record which plan items satisfy it, with `plan.sh cover <plan> <crit-id> <item-id> covered|partial`. `plan.sh conformance <plan>` SHALL print one line per criterion: `<crit-id> covered|partial|missing items=<ids|-> <text>`. The state SHALL be:
+- `covered` when a `covered` item is recorded and no attack succeeded;
+- `partial` when only `partial` items are recorded or an attack weakened it;
+- `missing` otherwise.
+
+#### Scenario: Matrix from cover records
+- **WHEN** a plan has criteria `C1` and `C2`, and `plan.sh cover p C1 Q2 covered` and `plan.sh cover p C2 Q4 partial` run
+- **THEN** `plan.sh conformance p` prints `C1 covered items=Q2` and `C2 partial items=Q4`
+
+### Requirement: Conformance attacks downgrade criteria
+`plan.sh attack <plan> <crit-id> weakened|invalidated` SHALL record a successful attack on a criterion. `weakened` SHALL make it at most `partial`, and `invalidated` SHALL make it `missing`.
+
+#### Scenario: Invalidated criterion
+- **WHEN** `C1` has a `covered` item and `plan.sh attack p C1 invalidated` runs
+- **THEN** `plan.sh conformance p` prints `C1 missing`
+
+### Requirement: Independent conformance check
+After research, one fresh `ops-researcher` per criterion, in the `challenge A (internal)` stance, SHALL try to invalidate the claim "the plan satisfies <criterion> through <items>". The brief SHALL hold the plan file path, the criterion and the task input, and SHALL NOT hold the parent's rationale. The checks SHALL run as one linked challenge run. Each validated `weakened` or `invalidated` SHALL be recorded with `plan.sh attack`.
+
+#### Scenario: Conformance documented
+- **WHEN** `skills/opsx-plan/SKILL.md` is read
+- **THEN** it describes one challenge-A check per criterion without the parent's rationale, and that a successful attack is recorded with `plan.sh attack`
+
+### Requirement: Scope check
+For each item the skill SHALL record whether its conclusion stays in scope, with `plan.sh scope <plan> <item-id> in|out <reason>`. An item marked `out` SHALL be listed in the plan's `## Found out of scope` section and SHALL NOT feed the proposal.
+
+#### Scenario: Out-of-scope item set aside
+- **WHEN** `plan.sh scope p Q6 out 'billing is out of scope in MED-43'` runs
+- **THEN** `plan.sh status p` lists `Q6` under found out of scope with that reason
+
+### Requirement: Ready gate
+`plan.sh ready <plan>` SHALL exit 0 only when `G1` exists and every criterion is `covered` or accepted with `plan.sh accept <plan> <crit-id>`. `accept` takes the user's reason on stdin and saves it as a citable answer file. Otherwise `ready` SHALL exit 1 and print each blocking criterion.
+
+#### Scenario: Missing criterion blocks
+- **WHEN** a plan has `G1`, `C1` covered and `C2` missing
+- **THEN** `plan.sh ready p` exits 1 and prints `C2`
+
+#### Scenario: Accepted criterion passes
+- **WHEN** the user's reason is piped to `plan.sh accept p C2` on that plan
+- **THEN** `plan.sh ready p` exits 0
+
+### Requirement: Propose command only when ready
+The skill SHALL print `/opsx:propose <name> -- plan in .opsx/plans/<name>.md` only after `plan.sh ready` passes. When it fails, the skill SHALL print the blocking criteria and the `--continue` command instead.
+
+#### Scenario: Gate documented
+- **WHEN** `skills/opsx-plan/SKILL.md` is read
+- **THEN** it prints the propose command only after `plan.sh ready` exits 0, and otherwise the blocking criteria and `--continue`
+
+### Requirement: Checkpoint 2 resolves the residue
+After research and the conformance check, the skill SHALL ask the user, with buttons where the CLI has a question tool, about:
+- every `needs-human` or `contested` item;
+- every skipped spike;
+- every `partial` or `missing` criterion, offering `accept`, `research more` or `out of scope`.
+
+User answers SHALL NOT be challenged.
+
+#### Scenario: Residue documented
+- **WHEN** `skills/opsx-plan/SKILL.md` is read
+- **THEN** checkpoint 2 covers `needs-human`, `contested`, skipped spikes and uncovered criteria with `accept`, `research more` and `out of scope`
+
+### Requirement: User answers are citable
+`plan.sh answer <plan> <item-id>` SHALL read the answer on stdin (written by the parent to a scratch file first), write `.opsx/plans/<plan>/answers/<item-id>.md`, and print its path. Item ids SHALL match `[A-Za-z0-9-]{1,20}`.
+
+#### Scenario: Answer saved as a file
+- **WHEN** `printf 'Use Postgres.' | plan.sh answer med-43 Q3` runs
+- **THEN** `.opsx/plans/med-43/answers/Q3.md` contains `Use Postgres.`, and `questions.sh cite -- '.opsx/plans/med-43/answers/Q3.md' 1 'Use Postgres.'` exits 0
+
+#### Scenario: Unsafe item id refused
+- **WHEN** `plan.sh answer med-43 '../Q3'` runs
+- **THEN** it exits 2 and writes nothing
+
+### Requirement: Spike approval
+Before each spike, the skill SHALL show its plan: the question, the hypothesis, the files, the command, the pass and fail criterion, whether it needs network, and the time limit (default 120 s, at most 600 s). It SHALL then offer `run`, `edit` and `skip`. No spike SHALL run without `run`. `skip` SHALL leave the question `needs-human` with the reason `spike skipped`.
+
+#### Scenario: Approval documented
+- **WHEN** `skills/opsx-plan/SKILL.md` is read
+- **THEN** it lists the spike plan fields, the `run | edit | skip` choice, and that no spike runs without `run`
+
+### Requirement: Spike worktree creation
+`plan.sh spike new <plan> <spike-id> [--network] [--timeout S]` SHALL create a detached git worktree of `HEAD` under `${XDG_STATE_HOME:-~/.local/state}/tmux-opsx/spikes/<project>-<plan>-<spike-id>/` and print its path. It SHALL refuse when the plan's spike count already equals its `max-spikes`.
+
+#### Scenario: Spike cap
+- **WHEN** a plan created with `--max-spikes 1` already has one spike and `plan.sh spike new p S2` runs
+- **THEN** it exits non-zero and creates no worktree
+
+### Requirement: Spike results kept, worktree removed
+`plan.sh spike done <plan> <spike-id> --verdict confirmed|refuted|inconclusive` SHALL copy every file the spike added or changed, and its exec log, to `.opsx/plans/<plan>/spikes/<spike-id>/`, write `result.md` there, and remove the worktree. `plan.sh spike abort` SHALL remove the worktree without copying. A spike SHALL NOT create a branch or a commit.
+
+#### Scenario: Spike round trip
+- **WHEN** in a scratch repo `plan.sh spike new p S1` creates a worktree, a file `probe.sh` is written in it, `plan.sh spike exec p S1 -- bash probe.sh` runs, and `plan.sh spike done p S1 --verdict confirmed` runs
+- **THEN** `.opsx/plans/p/spikes/S1/probe.sh` and `result.md` exist, `result.md` records the verdict and the exit code, the worktree path is gone from disk and from `git worktree list`, and `git branch` and `git log` are unchanged
+
+### Requirement: Spike exec runs the command
+`plan.sh spike exec <plan> <spike-id> -- <command...>` SHALL run the command without a shell, with the spike worktree as its working directory, under the spike's timeout. It SHALL append the command, its exit code and its output (capped at 64 KiB) to the spike's exec log, and exit with the command's exit code, or 124 on timeout.
+
+#### Scenario: Timeout
+- **WHEN** a spike with `--timeout 1` runs `plan.sh spike exec p S1 -- sleep 5`
+- **THEN** it exits 124 and the exec log records the timeout
+
+### Requirement: Spike network off by default
+When the spike was created without `--network`, `plan.sh spike exec` SHALL run the command without network access where the host allows an unprivileged network namespace, and log `network: off`. Otherwise it SHALL run the command and log `network: not enforced`.
+
+#### Scenario: Network state recorded
+- **WHEN** a spike without `--network` runs `plan.sh spike exec p S1 -- true`
+- **THEN** the exec log records either `network: off` or `network: not enforced`
+
+### Requirement: Spike guard on Claude Code
+The repo SHALL ship `skills/opsx-plan/spike-guard.sh`, a `PreToolUse` hook for `ops-spike`. It SHALL allow `Read`, `Glob` and `Grep`, and it SHALL allow `Write` and `Edit` only when the resolved `file_path` is inside an existing spike worktree under the spikes state directory. It SHALL deny any other call with a reason, and SHALL deny when the hook input cannot be parsed.
+
+#### Scenario: Write outside the worktree denied
+- **WHEN** `spike-guard.sh` receives a `Write` with `file_path` set to the repository's `README.md`
+- **THEN** it denies the call with a reason
+
+#### Scenario: Write inside the worktree allowed
+- **WHEN** `spike-guard.sh` receives a `Write` with `file_path` inside an existing spike worktree
+- **THEN** it allows the call
+
+### Requirement: Spike guard Bash rule
+`spike-guard.sh` SHALL allow a `Bash` call only for one command that starts with the installed `plan.sh` (by absolute path) followed by `spike exec`, with no shell metacharacters anywhere in the command.
+
+#### Scenario: Other Bash denied
+- **WHEN** `spike-guard.sh` receives `Bash` with `git push origin main`, or with `<plan.sh> spike exec p S1 -- true; rm -rf ~`
+- **THEN** it denies both calls
+
+### Requirement: Spike agent
+The repo SHALL ship `agents/opsx-spike.md`, named `ops-spike`, whose Claude Code tools are exactly `Read`, `Glob`, `Grep`, `Write`, `Edit` and `Bash` and whose frontmatter carries the `spike-guard.sh` hook. Its instructions SHALL limit it to the worktree in its brief and to `plan.sh spike exec`, and SHALL forbid commits, pushes, unnamed package installs and unapproved network use.
+
+#### Scenario: Agent definition
+- **WHEN** `agents/opsx-spike.md` is read
+- **THEN** its name is `ops-spike`, its tools are the six above, its hook names `spike-guard.sh`, and its instructions carry those limits
+
+### Requirement: Spike agent result
+`ops-spike` SHALL return `VERDICT: confirmed|refuted|inconclusive`, followed by the files it wrote and the exit code of each exec.
+
+#### Scenario: Verdict line documented
+- **WHEN** `agents/opsx-spike.md` is read
+- **THEN** it defines the `VERDICT: confirmed|refuted|inconclusive` line followed by files and exit codes
+
+### Requirement: Spike agent on Claude Code and Cursor
+`install.sh` SHALL install `ops-spike` for Claude Code with the guard path templated to the installed `spike-guard.sh`, and with its model from `agents/models.conf` key `claude.spike` (default `sonnet`). For Cursor CLI it SHALL install the agent without a hook. The README SHALL state that only the approval and the instructions protect a Cursor spike.
+
+#### Scenario: Installed for Claude and Cursor
+- **WHEN** `./install.sh` runs in a scratch HOME
+- **THEN** `~/.claude/agents/opsx-spike.md` names the absolute path of the installed `spike-guard.sh` and a `model:` from `models.conf`, and `~/.cursor/agents/opsx-spike.md` exists
+
+### Requirement: Spike on OpenCode, Codex and Gemini
+`install.sh` SHALL install `ops-spike` for OpenCode with edit allowed, task denied, and bash allowed only for `plan.sh spike exec*`. On Codex CLI and Gemini CLI the SKILL.md SHALL have the parent run each spike itself through `plan.sh spike exec`, after saying once that the guard does not apply there.
+
+#### Scenario: OpenCode permissions
+- **WHEN** `./install.sh` runs in a scratch HOME
+- **THEN** the OpenCode `ops-spike.md` denies bash except `plan.sh spike exec*`
+
+### Requirement: Plan file sections
+`plan.sh new` SHALL write a skeleton `.opsx/plans/<name>.md` whose headings come in this order: `## Goal and scope`, `## Decisions`, `## Answers`, `## Spikes`, `## Conformance`, `## Found out of scope`, `## User answers`, `## Not covered`, `## Risks and notes for the proposal`.
+
+#### Scenario: Skeleton sections
+- **WHEN** `plan.sh new` creates a plan
+- **THEN** `.opsx/plans/<name>.md` contains those nine headings in that order
+
+### Requirement: Plan file content
+The skill SHALL fill the plan file:
+- a header with the source, the linked runs and the `plan.sh budget` line;
+- the goal, scope and criteria;
+- each decision and answer with its validated state and kept evidence;
+- each spike with its hypothesis, command, exit code, verdict and copied files;
+- the `plan.sh conformance` matrix with any accepted criteria and their reasons.
+
+#### Scenario: Content documented
+- **WHEN** `skills/opsx-plan/SKILL.md` is read
+- **THEN** its plan-file step names the header, the evidence per item, the spike fields and the conformance matrix
+
+### Requirement: Continue a plan
+`/opsx-plan <name> --continue [--budget N]` SHALL reopen the plan, add `N` (default 40) to its budget with `plan.sh continue <plan> --budget N`, and research only the not-covered items. `contested` items SHALL be re-researched only when the user names them. `plan.sh continue` SHALL print the items it hands back, clear them from the not-covered list, and exit non-zero for a plan that does not exist.
+
+#### Scenario: Budget grows
+- **WHEN** `plan.sh continue p --budget 20` runs on a plan with `budget=40`
+- **THEN** `plan.sh budget p` prints `budget=60`
+
+#### Scenario: Missing plan
+- **WHEN** `plan.sh continue nope --budget 20` runs
+- **THEN** it exits non-zero
+
+### Requirement: Plan writes only its own files
+Until the user commands otherwise, the plan SHALL write nothing outside `.opsx/plans/`, `.opsx/questions/`, the spike worktrees, and the one `.gitignore` line each for `.opsx/plans/` and `.opsx/questions/`. It SHALL NOT edit specs, design.md, proposal.md, tickets or memory, and SHALL NOT create an OpenSpec change.
+
+#### Scenario: Write rule documented
+- **WHEN** `skills/opsx-plan/SKILL.md` is read
+- **THEN** it states the write rule and that it never runs `openspec new change` or `/opsx:propose` itself
+
+### Requirement: Plan report
+At the end the skill SHALL report:
+- the plan path and the budget line;
+- the spikes run and skipped;
+- the conformance matrix and the `plan.sh ready` result;
+- every not-covered item with its reason and the `--continue` command;
+- the propose command, when ready.
+
+#### Scenario: Report documented
+- **WHEN** `skills/opsx-plan/SKILL.md` is read
+- **THEN** its report step names the plan path, the budget line, the spikes, the conformance matrix, the not-covered items with `--continue`, and the propose command
+
+### Requirement: Plan installation
+`install.sh` SHALL install `skills/opsx-plan/` (`SKILL.md`, executable `plan.sh` and `spike-guard.sh`) into the six skill folders the question skills use, unless `--skip-plan` is given. With `--skip-plan` it SHALL install neither the skill nor `ops-spike`.
+
+#### Scenario: Install
+- **WHEN** `./install.sh` runs in a scratch HOME
+- **THEN** `~/.claude/skills/opsx-plan/plan.sh` is executable
+
+#### Scenario: Skip flag
+- **WHEN** `./install.sh --skip-plan` runs in a scratch HOME
+- **THEN** no `opsx-plan` folder and no `ops-spike` agent file is installed
+
+### Requirement: Plan uninstall
+Uninstall SHALL remove the `opsx-plan` folders and every `ops-spike` agent file. It SHALL keep a project's `.opsx/plans/` and the spikes state directory.
+
+#### Scenario: Uninstall
+- **WHEN** `./install.sh` and then `./install.sh --uninstall` run in a scratch HOME
+- **THEN** `~/.claude/skills/opsx-plan/` and `~/.claude/agents/opsx-spike.md` are gone
+
+### Requirement: Plan documentation
+`README.md` SHALL have a "Planning before a proposal" section, an overview tree line and an install table row for `/opsx-plan`.
+
+#### Scenario: README entries
+- **WHEN** `README.md` is read
+- **THEN** it has the section heading, the overview line and the install row naming `/opsx-plan`
