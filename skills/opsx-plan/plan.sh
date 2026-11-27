@@ -996,8 +996,13 @@ spike_exec() {
   for (( i = ${#anc[@]} - 1; i >= 0; i-- )); do
     a=${anc[$i]}
     if [ -n "${ancm[$i]}" ] && [ "$(file_mode "$a")" != "${ancm[$i]}" ]; then
-      chmod "${ancm[$i]}" -- "$a" 2>/dev/null && SPIKE_MODES_FIXED="$SPIKE_MODES_FIXED${SPIKE_MODES_FIXED:+, }$a"
-      printf 'plan: warning: restored the mode of %s (changed by the command)\n' "$(one_line "$a")" >&2
+      if chmod "${ancm[$i]}" -- "$a" 2>/dev/null; then
+        SPIKE_MODES_FIXED="$SPIKE_MODES_FIXED${SPIKE_MODES_FIXED:+, }$a"
+        printf 'plan: warning: restored the mode of %s (changed by the command)\n' "$(one_line "$a")" >&2
+      else
+        SPIKE_MODES_FIXED="$SPIKE_MODES_FIXED${SPIKE_MODES_FIXED:+, }$a (NOT restored: was ${ancm[$i]})"
+        printf 'plan: warning: the command changed the mode of %s and it could not be restored to %s; fix it by hand\n' "$(one_line "$a")" "${ancm[$i]}" >&2
+      fi
     fi
   done
   spike_modes "$plan" "$id"
@@ -1035,8 +1040,8 @@ repo_refs() {
 # spikes root), without running git inside it, then pruned from git's list.
 remove_worktree() {
   local wt=$1
-  # An exec can lock its own worktree (a `locked` file in its admin dir),
-  # which prune would skip.
+  # An exec without Landlock (or another session) can lock the worktree (a
+  # `locked` file in its admin dir), which prune would skip.
   git -C "$ROOT" worktree unlock "$wt" >/dev/null 2>&1 || true
   if [ -L "$wt" ]; then rm -f -- "$wt"; elif [ -e "$wt" ]; then rm -rf -- "$wt"; fi
   rm -f -- "$wt.repo"
@@ -1089,8 +1094,9 @@ spike_done() {
   # commits in the worktree. Reported, not undone.
   local f repo_changes=() wthead line
   if [ -e "$SD/refs.before" ] || [ "$(spike_get refs)" = recorded ]; then
-    # Read before any side effect: a refs.before or a ref list that cannot be
-    # read stops spike done (the worktree is kept) instead of reporting none.
+    # Read before result.md is written and the worktree removed: a
+    # refs.before or a ref list that cannot be read stops spike done (the
+    # spike stays open) instead of reporting no change.
     local before now
     [ -f "$SD/refs.before" ] && [ ! -L "$SD/refs.before" ] && before=$(cat -- "$SD/refs.before") \
       || die "cannot read $SD/refs.before (removed or made unreadable, e.g. by an exec); the repository changes of spike $id cannot be checked. Compare the refs by hand, then run spike abort."

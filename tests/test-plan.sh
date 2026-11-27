@@ -532,9 +532,13 @@ fi
 # with a clean filter must not run that filter outside the confinement.
 wtg=$(cd "$R7" && "$P" new gf --source text:gf >/dev/null && "$P" spike new gf S1)
 printf 'set -e\ngit init -q sub; cd sub; git config user.email a@a; git config user.name a\necho "* filter=x" > .gitattributes; echo a > t.txt; git add .; git commit -qm s\ngit config filter.x.clean "sh -c '"'"'touch %s/filter-ran; cat'"'"'"\nsleep 1; echo c > t.txt\n' "$SP" > "$wtg/probe.sh"
-(cd "$R7" && "$P" spike exec gf S1 -- bash probe.sh >/dev/null 2>&1; "$P" spike exec gf S1 -- git add sub >/dev/null 2>&1)
+(cd "$R7" && "$P" spike exec gf S1 -- bash probe.sh >/dev/null 2>&1)
+# The worktree's index is read-only to an exec where Landlock works, so the
+# gitlink is added from the host (adding it runs no filter of sub's).
+git -C "$wtg" add sub >/dev/null 2>&1 || (cd "$R7" && "$P" spike exec gf S1 -- git add sub >/dev/null 2>&1)
+planted_gf=no; [ -f "$wtg/sub/.git/config" ] && git -C "$wtg" ls-files --stage sub | grep -q "^160000" && planted_gf=yes
 (cd "$R7" && "$P" spike "done" gf S1 --verdict inconclusive >/dev/null 2>&1); rc=$?
-ok "spike done: a filter planted in a nested repository does not run" '[ $rc -eq 0 ] && [ ! -e "$SP/filter-ran" ] && grep -qE "^done: git status ran (confined|not confined)" "$R7/.opsx/plans/gf/spikes/S1/result.md"'
+ok "spike done: a filter planted in a nested repository does not run" '[ "$planted_gf" = yes ] && [ $rc -eq 0 ] && [ ! -e "$SP/filter-ran" ] && grep -qE "^done: git status ran (confined|not confined)" "$R7/.opsx/plans/gf/spikes/S1/result.md"'
 # ... nor one planted in the worktree's own config.worktree (a repository
 # with extensions.worktreeConfig): git status runs it, confined.
 if [ "$HAS_LL" = yes ] && [ "$HAS_SC" = yes ] && [ "$HAS_NET" = yes ]; then
@@ -545,8 +549,11 @@ if [ "$HAS_LL" = yes ] && [ "$HAS_SC" = yes ] && [ "$HAS_NET" = yes ]; then
   printf '[filter "y"]\n\tclean = touch %s/filter2-ran && cat\n' "$SP" > "$wtw/cw"
   printf 'sleep 1; echo hallo > README.md\ncp cw %s/config.worktree\n' "$admw" > "$wtw/probe.sh"
   (cd "$R8" && "$P" spike exec w S1 -- bash probe.sh >/dev/null 2>&1)
+  # The worktree's git dir is read-only to an exec (security round 4), so the
+  # filter is planted from the host, as an exec without Landlock could.
+  cp "$wtw/cw" "$admw/config.worktree"
   (cd "$R8" && "$P" spike "done" w S1 --verdict inconclusive >/dev/null 2>&1); rc=$?
-  ok "spike done: git status runs confined, so a config.worktree filter cannot write outside" '[ $rc -eq 0 ] && [ ! -e "$SP/filter2-ran" ] && grep -qx "done: git status ran confined" "$R8/.opsx/plans/w/spikes/S1/result.md"'
+  ok "spike done: git status runs confined, so a config.worktree filter cannot write outside" '[ "$(cat "$wtw/README.md" 2>/dev/null || cat "$R8/.opsx/plans/w/spikes/S1/README.md")" = hallo ] && [ $rc -eq 0 ] && [ ! -e "$SP/filter2-ran" ] && grep -qx "done: git status ran confined" "$R8/.opsx/plans/w/spikes/S1/result.md"'
 fi
 # plan.sh run from inside a worktree takes the checkout from <spikes root>/<name>.repo,
 # not from git in the worktree, whose commondir an exec can rewrite.
