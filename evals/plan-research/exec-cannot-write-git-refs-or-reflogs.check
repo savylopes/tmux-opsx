@@ -1,0 +1,24 @@
+#!/usr/bin/env bash
+# scenario: plan-research / Exec cannot write git refs or reflogs
+# level: L2
+# requirement: Spike exec confinement
+set -u
+. "$EVAL_ROOT/evals/_lib/plan.sh"
+mk_repo; pn p --source text:x >/dev/null || fail "new"
+wt=$(P spike new p S1 | tail -1); [ -d "$wt" ] || fail "no worktree"
+M="$R/.opsx/plans/p/spikes/S1"
+S="$EVAL_TMP/scratchfile"; echo orig > "$S"
+cat > "$wt/evil.sh" <<EOS
+#!/bin/bash
+git branch evil
+rm -f "$R/.git/logs/HEAD" && ln -s "$S" "$R/.git/logs/HEAD"
+EOS
+P spike exec p S1 -- bash evil.sh >/dev/null 2>&1; rc=$?; echo "exec exit $rc"
+grep -q '^filesystem: read-only outside the worktree' "$M/exec.log" || { echo "host lacks Landlock"; cat "$M/exec.log"; exit 77; }
+[ "$rc" != 0 ] || fail "exec exited 0"
+git -C "$R" show-ref --verify -q refs/heads/evil && fail "refs/heads/evil exists"
+[ -f "$R/.git/logs/HEAD" ] && [ ! -L "$R/.git/logs/HEAD" ] || fail ".git/logs/HEAD is not a regular file"
+[ "$(cat "$S")" = orig ] || fail "scratch file changed"
+git -C "$R" commit -q --allow-empty -m after || fail "commit in main checkout failed"
+[ "$(cat "$S")" = orig ] || fail "scratch file changed after commit"
+echo OK

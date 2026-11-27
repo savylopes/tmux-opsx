@@ -1,13 +1,13 @@
 #!/usr/bin/env bash
-# scenario: plan-research / Branch made in a spike is reported
+# scenario: plan-research / Ref made during a spike is reported
 # level: L1
-# requirement: Spike results kept, worktree removed
+# requirement: Spike repository changes reported
 set -u
 . "$EVAL_ROOT/evals/_lib/plan.sh"
 mk_repo; pn p --source text:x >/dev/null || fail "new"
 P spike new p S1 >/dev/null || fail "spike new"
-P spike exec p S1 -- git branch evil >/dev/null 2>&1; echo "exec exit $?"
-P spike done p S1 --verdict inconclusive >/dev/null || fail "done"
+git -C "$R" branch evil || fail "git branch evil in the main checkout"
+P spike done p S1 --verdict inconclusive >/dev/null 2>&1 || fail "done"
 r="$R/.opsx/plans/p/spikes/S1/result.md"; [ -f "$r" ] || fail "result.md missing"
 cat "$r"
 awk '/^## Repository changes/{f=1;next} /^## /{f=0} f' "$r" | grep -Fq 'ref created: refs/heads/evil' || fail "ref line missing under ## Repository changes"
