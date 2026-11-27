@@ -79,7 +79,7 @@ ok "link twice keeps one entry" '[ "$(grep -cx "$RUN" "$R/.opsx/plans/p/runs")" 
 (cd "$R" && "$P" charge p 3)
 wt=$(cd "$R" && "$P" spike new p S1)
 (cd "$R" && "$P" spike exec p S1 -- true >/dev/null)
-(cd "$R" && "$P" spike done p S1 --verdict confirmed >/dev/null)
+(cd "$R" && "$P" spike "done" p S1 --verdict confirmed >/dev/null)
 out=$(cd "$R" && "$P" budget p)
 ok "Used sums linked runs and spikes: used=11" '[ "$out" = "budget=40 used=11 left=29" ]'
 out=$("$P" estimate settle --questions 4 --rounds 2)
@@ -164,7 +164,7 @@ ok "exec log records the command and the exit code" 'grep -qx "command: bash pro
 ok "exec log caps output at 64 KiB" '[ $rc -eq 0 ] && [ "$(wc -c < "$LOG")" -lt 70000 ] && grep -q "output truncated at 65536 bytes" "$LOG"'
 (cd "$R2" && "$P" spike exec p S1 true >/dev/null 2>&1); rc=$?
 ok "spike exec without -- is refused" '[ $rc -eq 2 ]'
-out=$(cd "$R2" && "$P" spike done p S1 --verdict confirmed); rc=$?
+out=$(cd "$R2" && "$P" spike "done" p S1 --verdict confirmed); rc=$?
 D=$R2/.opsx/plans/p/spikes/S1
 ok "Spike round trip: probe.sh and result.md kept" '[ $rc -eq 0 ] && [ -f "$D/probe.sh" ] && [ -f "$D/result.md" ] && [ -f "$D/probe.out" ] && [ -f "$D/README.md" ] && [ -f "$D/exec.log" ]'
 ok "Spike round trip: result.md records the verdict and the exit codes" 'grep -qx "verdict: confirmed" "$D/result.md" && grep -q "bash probe.sh. exit=0" "$D/result.md" && grep -q "exit=7" "$D/result.md"'
@@ -197,7 +197,20 @@ fi
 (cd "$R2" && "$P" new w --source text:w >/dev/null)
 wt3=$(cd "$R2" && "$P" spike new w S1)
 (cd "$wt3" && "$P" spike exec w S1 -- true >/dev/null); rc=$?
-ok "spike exec works from inside the worktree (plans live in the main checkout)" '[ $rc -eq 0 ] && [ ! -e "$wt3/.opsx" ]'
+ok "spike exec from inside the spike worktree finds the plan in the main checkout" '[ $rc -eq 0 ] && [ ! -e "$wt3/.opsx" ]'
+# A linked (change) worktree keeps its own .opsx/, like questions.sh: run, link, answer, cite.
+R3=$(newrepo r3)
+git -C "$R3" worktree add -q "$SP/r3-wt" -b feature
+before3=$(cd "$R3" && git status --porcelain | md5sum)
+(cd "$SP/r3-wt" && "$P" new lw --source text:lw >/dev/null)
+RUN3=$(cd "$SP/r3-wt" && "$Q" run new challenge --questions-file "$SP/q.tsv")
+(cd "$SP/r3-wt" && "$P" link lw "$RUN3"); rc1=$?
+ans=$(cd "$SP/r3-wt" && printf 'Use Redis.' | "$P" answer lw Q1)
+(cd "$SP/r3-wt" && "$Q" cite -- "$ans" 1 'Use Redis.'); rc2=$?
+ok "linked worktree: plan, run, link, answer and cite share its .opsx/; main checkout untouched" '[ $rc1 -eq 0 ] && [ $rc2 -eq 0 ] && [ -f "$SP/r3-wt/.opsx/plans/lw.md" ] && [ ! -e "$R3/.opsx" ] && [ ! -e "$R3/.gitignore" ] && [ "$(cd "$R3" && git status --porcelain | md5sum)" = "$before3" ]'
+wt4=$(cd "$SP/r3-wt" && "$P" spike new lw S1)
+ok "spike worktree path uses the main checkout name" '[ "$wt4" = "$SROOT/r3-lw-S1" ]'
+(cd "$SP/r3-wt" && "$P" spike abort lw S1)
 
 # ---------------------------------------------------------------- 3.3 guard
 hook(){ printf '%s' "$1" | "$G" 2>"$SP/gerr"; }

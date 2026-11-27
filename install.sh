@@ -2439,9 +2439,11 @@ install_codex_agent() {
 # lsp and external_directory denied; read, glob, grep, list, webfetch, websearch
 # allowed (permission keys checked against https://opencode.ai/docs/agents/, 2026-11).
 # $4 = spike, for ops-spike: edit allowed, task denied, bash denied except
-# "<plan.sh> spike exec*" for each plan.sh path in $5... (the last matching rule
-# wins, so the "*" deny comes first; https://opencode.ai/docs/permissions/,
-# 2026-11); web tools denied, and the spike worktree (outside the project) asks.
+# "<plan.sh> spike exec*" for each plan.sh path in $5... The "*" deny comes
+# first: the current (V2) docs at https://opencode.ai/docs/permissions/ (2026-11)
+# say the last matching rule wins; this V1 `permission:` form, used by every
+# agent here, is deprecated there and its order rule is not restated. Web tools
+# are denied, and the spike worktree (outside the project) asks.
 install_opencode_agent() {
   local src=$1 dest=$2 model=${3:-inherit} ro=${4:-} tmp desc pp pq
   shift 4 2>/dev/null || shift $#

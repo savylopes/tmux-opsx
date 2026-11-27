@@ -16,9 +16,9 @@
 # directory .opsx/plans/<name>/ (meta, runs, charges, uncovered.tsv,
 # criteria.tsv, cover.tsv, attacks.tsv, scope.tsv, accepted, answers/, spikes/).
 # Names: [A-Za-z0-9-], 1-30 characters. Item, criterion and spike ids:
-# [A-Za-z0-9-], 1-20 characters. --repo <dir> (any checkout of the repository,
-# default: the current one) goes after the subcommand's arguments; plans always
-# live in the main checkout (the top level of git's common directory).
+# [A-Za-z0-9-], 1-20 characters. --repo <dir> (default: the git top level of the
+# current directory, as for questions.sh) goes after the subcommand's
+# arguments; from inside a spike worktree the main checkout is used.
 #
 # new         creates the plan (meta: source, budget, rounds, max_spikes), writes
 #             the skeleton plan file with its nine headings, adds .opsx/plans/ to
@@ -121,19 +121,28 @@ canon() {
   fi
 }
 
-# The main checkout of the repository that holds <dir> (or the cwd).
+# main_checkout <dir>: the main checkout of the repository that holds <dir>
+# (the parent of git's common directory); empty for a bare layout.
+main_checkout() {
+  local common
+  common=$(git -C "$1" rev-parse --path-format=absolute --git-common-dir 2>/dev/null) || return 0
+  case $common in */.git) (cd -- "${common%/.git}" 2>/dev/null && pwd -P) || true ;; esac
+}
+
+# repo_root <dir>: the git top level of <dir> (or the cwd), like questions.sh,
+# so plans, linked runs and cited answers share one .opsx/. Inside a spike
+# worktree (under the spikes state directory) it is the main checkout instead.
 repo_root() {
-  local d=${1:-.} common
+  local d=${1:-.} top sroot main
   [ -d "$d" ] || die "$d is not a directory."
-  common=$(git -C "$d" rev-parse --path-format=absolute --git-common-dir 2>/dev/null) \
+  top=$(git -C "$d" rev-parse --show-toplevel 2>/dev/null) \
     || die "$d is not in a git repository; pass --repo <dir>."
-  case $common in
-    */.git) (cd -- "${common%/.git}" && pwd -P) ;;
-    *) # a bare or unusual layout: fall back to the work tree of <dir>
-       local top
-       top=$(git -C "$d" rev-parse --show-toplevel 2>/dev/null) || die "$d has no work tree."
-       (cd -- "$top" && pwd -P) ;;
+  top=$(cd -- "$top" && pwd -P)
+  sroot=$(canon "$(spikes_root)")
+  case $top in
+    "$sroot"/*) main=$(main_checkout "$d"); [ -n "$main" ] && top=$main ;;
   esac
+  printf '%s' "$top"
 }
 
 safe_dir() {
@@ -564,8 +573,9 @@ cmd_ready() {
 spikes_root() { printf '%s/tmux-opsx/spikes' "${XDG_STATE_HOME:-$HOME/.local/state}"; }
 
 project_name() {
-  local p
-  p=$(basename -- "$ROOT")
+  local p m
+  m=$(main_checkout "$ROOT"); [ -n "$m" ] || m=$ROOT
+  p=$(basename -- "$m")
   p=$(printf '%s' "$p" | LC_ALL=C tr -c 'A-Za-z0-9._-' '_')
   printf '%s' "${p:0:40}"
 }
