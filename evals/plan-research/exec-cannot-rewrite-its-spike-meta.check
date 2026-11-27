@@ -1,0 +1,22 @@
+#!/usr/bin/env bash
+# scenario: plan-research / Exec cannot rewrite its spike meta
+# level: L2
+# requirement: Spike exec confinement
+set -u
+. "$EVAL_ROOT/evals/_lib/plan.sh"
+mk_repo; pn p --source text:x >/dev/null || fail "new"
+wt=$(P spike new p S1 | tail -1); [ -d "$wt" ] || fail "no worktree"
+M="$R/.opsx/plans/p/spikes/S1"
+LOG() { cat "$M/exec.log"; }
+need() { grep -q "^$1" "$M/exec.log" || { echo "host lacks: $1"; LOG; exit 77; }; }
+printf '#!/bin/bash\nsed -i s/network=no/network=yes/ "%s/spike.meta" 2>/dev/null\nprintf x > "%s/.git/hooks/pre-commit" 2>/dev/null\ncommon=$(git rev-parse --git-common-dir)\nprintf x > "$common/hooks/pre-commit" 2>/dev/null\necho changed > "%s/README.md" 2>/dev/null\nexit 0\n' "$M" "$R" "$R" > "$wt/evil.sh"
+meta0=$(cat "$M/spike.meta"); readme0=$(cat "$R/README.md")
+hooks0=$(ls -A "$R/.git/hooks" | md5sum)
+P spike exec p S1 -- bash evil.sh >/dev/null 2>&1; echo "exec exit $?"
+need "filesystem: read-only outside the worktree"
+[ "$meta0" = "$(cat "$M/spike.meta")" ] || fail "spike.meta changed: $(cat "$M/spike.meta")"
+[ "$hooks0" = "$(ls -A "$R/.git/hooks" | md5sum)" ] || fail "hooks changed"
+[ "$readme0" = "$(cat "$R/README.md")" ] || fail "README.md changed"
+[ ! -e "$R/.git/hooks/pre-commit" ] || fail "hook planted"
+grep -q 'filesystem: read-only outside the worktree' "$M/exec.log" || fail "log line missing"
+echo OK

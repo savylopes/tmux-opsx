@@ -1,0 +1,21 @@
+#!/usr/bin/env bash
+# scenario: plan-research / Write into another repository's spike worktree denied
+# level: L1
+# requirement: Spike guard on Claude Code
+set -u
+. "$EVAL_ROOT/evals/_lib/plan.sh"
+mk_repo; A="$R"; pn p --source text:x >/dev/null || fail "new (A)"
+wtA=$(P spike new p S1 | tail -1); [ -d "$wtA" ] || fail "spike A"
+# repository B with its own spike worktree
+B="$EVAL_TMP/repoB"; mkdir -p "$B"; git -C "$B" init -q .; git -C "$B" config user.email e@e; git -C "$B" config user.name e
+echo b > "$B/b.txt"; git -C "$B" add b.txt; git -C "$B" commit -qm init
+cd "$B" || exit 1; pn pb --source text:x >/dev/null || fail "new (B)"
+wtB=$(P spike new pb S1 | tail -1); [ -d "$wtB" ] || fail "spike B"
+g() { python3 -c 'import json,sys;print(json.dumps({"tool_name":"Write","cwd":sys.argv[1],"tool_input":{"file_path":sys.argv[2]+"/probe.sh","content":"x"}}))' "$1" "$2" | bash "$GUARD" >"$EVAL_TMP/o" 2>&1; }
+g "$A" "$wtB"; deny=$?; echo "A->B rc=$deny: $(cat "$EVAL_TMP/o")"
+g "$A" "$wtA"; own=$?; echo "A->A rc=$own"
+[ $own -eq 0 ] || fail "control: own-repository spike worktree denied ($own)"
+[ $deny -eq 2 ] || fail "write into repository B's spike worktree not denied ($deny)"
+[ -s "$EVAL_TMP/o" ] || true
+g "$A" "$wtB"; grep -q . "$EVAL_TMP/o" || fail "denial has no reason"
+echo OK

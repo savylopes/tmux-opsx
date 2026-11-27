@@ -1,0 +1,24 @@
+#!/usr/bin/env bash
+# scenario: plan-research / No host Unix socket from a spike
+# level: L2
+# requirement: Spike exec sockets and processes
+set -u
+. "$EVAL_ROOT/evals/_lib/plan.sh"
+mk_repo; pn p --source text:x >/dev/null || fail "new"
+wt=$(P spike new p S1 | tail -1); [ -d "$wt" ] || fail "no worktree"
+M="$R/.opsx/plans/p/spikes/S1"
+LOG() { cat "$M/exec.log"; }
+need() { grep -q "^$1" "$M/exec.log" || { echo "host lacks: $1"; LOG; exit 77; }; }
+command -v tmux >/dev/null || { echo "tmux missing"; exit 77; }
+sock="$EVAL_TMP/priv.sock"; tmux -S "$sock" -f /dev/null new-session -d -s base "sleep 60" || { echo "cannot start tmux"; exit 77; }
+trap 'tmux -S "$sock" kill-server 2>/dev/null' EXIT
+mark="$EVAL_TMP/ran"
+before=$(tmux -S "$sock" list-windows | wc -l)
+P spike exec p S1 -- tmux -S "$sock" new-window -d "touch $mark" >/dev/null 2>&1; echo "exec exit $?"
+need "unix sockets: blocked"
+sleep 1
+after=$(tmux -S "$sock" list-windows | wc -l)
+[ "$before" = "$after" ] || fail "window created ($before -> $after)"
+[ ! -e "$mark" ] || fail "command ran"
+grep -q 'unix sockets: blocked' "$M/exec.log" || fail "log line missing"
+echo OK
