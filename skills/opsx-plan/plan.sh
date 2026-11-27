@@ -84,8 +84,8 @@
 #             timeout (--pid --fork --kill-child), the filesystem read-only
 #             except the worktree, the scratch dir and git refs/logs and
 #             the worktree's git dir, and of /dev only null, zero, full,
-#             random and urandom (Landlock; below Landlock ABI 3 only with
-#             seccomp denying truncate(2), else "filesystem: partial"), no Unix
+#             random and urandom (Landlock; below Landlock ABI 3, which does
+#             not check truncation, "filesystem: partial"), no Unix
 #             sockets and no xattr changes (seccomp); the
 #             last two through spike-sandbox.py next to this script. The
 #             command can re-open its output (/dev/stdout, /dev/stderr); each
@@ -810,10 +810,11 @@ unshare_flags() {
 # sandbox_probe: sets PY (absolute python3 or empty), LL_ABI (the Landlock ABI,
 # 0 without), SB_FS (yes: Landlock is applied), SB_SOCK (yes: seccomp) and
 # SB_FS_FULL from spike-sandbox.py probe, which applies each layer in a child
-# to test it. Below ABI 3 Landlock does not check truncate(2) by path, so an
-# exec could empty any file the user owns (the guard, settings.json,
-# spike.meta): the filesystem counts as enforced only with ABI 3+, or below
-# when seccomp denies truncate(2) (SB_DENY_TRUNC, --deny-truncate).
+# to test it. Below ABI 3 Landlock does not check truncation (truncate(2) by
+# path, or open(O_RDONLY|O_TRUNC)), so an exec could empty any file the user
+# owns (the guard, settings.json, spike.meta): the filesystem counts as
+# enforced only with ABI 3+. Below it seccomp still denies truncate(2)
+# (SB_DENY_TRUNC, --deny-truncate) as hardening, which leaves O_TRUNC open.
 PY=""; SB_FS=no; SB_SOCK=no; SB_FS_FULL=no; SB_DENY_TRUNC=no; LL_ABI=0
 sandbox_probe() {
   local out a
@@ -825,7 +826,7 @@ sandbox_probe() {
   [ "$LL_ABI" -ge 1 ] && SB_FS=yes
   case $out in *seccomp=yes*) SB_SOCK=yes ;; esac
   if [ "$SB_FS" = yes ] && [ "$LL_ABI" -lt 3 ] && [ "$SB_SOCK" = yes ]; then SB_DENY_TRUNC=yes; fi
-  if [ "$LL_ABI" -ge 3 ] || [ "$SB_DENY_TRUNC" = yes ]; then SB_FS_FULL=yes; fi
+  if [ "$LL_ABI" -ge 3 ]; then SB_FS_FULL=yes; fi
   return 0
 }
 # sb_landlock: the Landlock options of spike-sandbox.py run (to append to sb):
@@ -962,7 +963,7 @@ spike_exec() {
   # Appended (>>), so a command that re-opens /dev/stdout leaves no NUL hole;
   # ulimit -f caps each file the command writes (its output, scratch files)
   # at EXEC_FILE_MAX_KB.
-  ( cd -- "$wt" && ulimit -f "$EXEC_FILE_MAX_KB" 2>/dev/null; exec timeout -k 5 "$to" "${UNSHARE[@]+"${UNSHARE[@]}"}" env -i "${envv[@]}" "${sb[@]+"${sb[@]}"}" "$@" ) </dev/null >>"$TMPF" 2>&1 || rc=$?
+  ( cd -- "$wt" || exit 125; ulimit -f "$EXEC_FILE_MAX_KB" 2>/dev/null; exec timeout -k 5 "$to" "${UNSHARE[@]+"${UNSHARE[@]}"}" env -i "${envv[@]}" "${sb[@]+"${sb[@]}"}" "$@" ) </dev/null >>"$TMPF" 2>&1 || rc=$?
   elapsed=$(( $(date +%s) - start ))
   # timeout exits 124, or 137 when the command ignored TERM and was killed.
   if [ "$rc" -eq 137 ] && [ "$elapsed" -ge "$to" ]; then rc=124; fi

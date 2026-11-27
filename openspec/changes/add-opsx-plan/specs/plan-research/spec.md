@@ -319,10 +319,10 @@ Where the host has Landlock, an exec SHALL be able to open, of `/dev`, only `nul
 - **THEN** the exec prints `hi` and `rc=0`
 
 ### Requirement: Spike filesystem below Landlock ABI 3
-Below Landlock ABI 3, which does not check `truncate(2)`, `plan.sh spike exec` SHALL log `filesystem: read-only outside the worktree` only when its seccomp filter denies `truncate(2)`. Otherwise it SHALL log `filesystem: partial (landlock ABI <n> lacks truncate)` and `isolation: partial (...)` naming the filesystem.
+Below Landlock ABI 3, which does not check truncation, `plan.sh spike exec` SHALL log `filesystem: partial (landlock ABI <n> lacks truncate)` and `isolation: partial (...)` naming the filesystem, with or without seccomp.
 
-#### Scenario: ABI 2 without seccomp
-- **WHEN** an exec runs with Landlock ABI 2 and no seccomp
+#### Scenario: ABI 2 logged partial
+- **WHEN** an exec runs with Landlock ABI 2
 - **THEN** the exec log has `filesystem: partial (landlock ABI 2 lacks truncate)` and an `isolation: partial` line that names the filesystem
 
 ### Requirement: Spike exec always logged

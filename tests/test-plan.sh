@@ -427,7 +427,7 @@ PY
   (cd "$R7" && "$SP/abi2sc/plan.sh" new a2 --source text:a2 >/dev/null && "$SP/abi2sc/plan.sh" spike new a2 S1 >/dev/null && "$SP/abi2sc/plan.sh" spike new a2 S2 >/dev/null)
   MA=$R7/.opsx/plans/a2/spikes
   (cd "$R7" && "$SP/abi2sc/plan.sh" spike exec a2 S1 -- python3 -c 'import os,sys; os.truncate(sys.argv[1], 0)' "$SP/victim1" >/dev/null 2>&1)
-  ok "Landlock ABI 2 with seccomp: truncate(2) by path denied, filesystem logged enforced" '[ "$(cat "$SP/victim1")" = keep ] && grep -qx "filesystem: read-only outside the worktree" "$MA/S1/exec.log"'
+  ok "Landlock ABI 2 with seccomp: truncate(2) by path denied, still logged filesystem partial (O_TRUNC is open)" '[ "$(cat "$SP/victim1")" = keep ] && grep -qx "filesystem: partial (landlock ABI 2 lacks truncate)" "$MA/S1/exec.log" && grep -q "^isolation: partial (.*filesystem.*not enforced)$" "$MA/S1/exec.log"'
   (cd "$R7" && "$SP/abi2nosc/plan.sh" spike exec a2 S2 -- python3 -c 'import os,sys; [os.truncate(p, 0) for p in sys.argv[1:]]' "$SP/victim2" "$SP/abi2nosc/spike-guard.sh" >/dev/null 2>&1)
   ok "Landlock ABI 2 without seccomp: logged filesystem partial and isolation partial" 'grep -qx "filesystem: partial (landlock ABI 2 lacks truncate)" "$MA/S2/exec.log" && grep -q "^isolation: partial (.*filesystem.*not enforced)$" "$MA/S2/exec.log" && grep -q "filesystem" <(cut -f5 "$MA/S2/execs.tsv")'
   hcmd="test \"\$(bash $SP/abi2nosc/spike-guard.sh)\" = allow || exit 2"

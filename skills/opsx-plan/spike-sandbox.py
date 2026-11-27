@@ -24,8 +24,10 @@ Layers (Linux only, no privileges, no user namespace needed):
               Landlock also stops ptrace of processes outside the sandbox.
               --top /ENTRY names a top-level entry of / to read (plan.sh
               lists / on the host: inside a user namespace / may not be
-              listable). Below Landlock ABI 3 truncate(2) by path is not checked by
-              Landlock; pass --deny-truncate with --seccomp to close that.
+              listable). Below Landlock ABI 3 truncation is not checked by
+              Landlock (truncate(2) by path, open with O_TRUNC); with
+              --seccomp, --deny-truncate denies truncate(2) as hardening (an
+              O_TRUNC open still truncates, so that filesystem is partial).
   --seccomp   a seccomp filter: socket(AF_UNIX, ...) and io_uring_setup fail
               with EPERM, and so does every syscall of a foreign ABI (x32,
               32-bit compat), so host Unix sockets (tmux, ssh-agent, D-Bus,
