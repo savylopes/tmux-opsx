@@ -25,6 +25,8 @@ One OpenSpec change = one tmux window named after the change, in the current tmu
 /opsx-run <change> security --security-model opus # ops-security's model
 /opsx-run <change> qa --qa-model haiku           # ops-qa's model; `--qa-model default` forgets a remembered choice
 /opsx-run <change> apply --validate          # fire-and-forget: window /goal drives apply → eval → review → security → qa → fixes until PASS
+/opsx-run <change> apply --here              # apply in THIS session: no tmux window, refused while a window owns the change
+/opsx-run <change> apply --validate --here   # same, with eval → review → security → qa → fixes run in this session
 /opsx-run <change> verify               # inline validate/status gate; only bothers the window on failure
 /opsx-run <change> eval                 # one-shot spec eval: ops-eval writes/runs evals/ checks (no auto-fix)
 /opsx-run <change> eval --agentic       # same, plus L3 (agent-in-the-loop) checks
@@ -74,6 +76,7 @@ opsx-window.sh close  <change> [--force] [--keep-session]        # close one win
 opsx-window.sh close  --all    [--force] [--keep-session]        # close every tagged opsx window
 opsx-window.sh status <change> [--lines N]                       # capture-pane snapshot (default 60 lines)
 opsx-window.sh mark   <change>|. <busy|done|fail|idle|ask> [--if-busy] # title badge + status-bar color (+ phone push, see Notifications)
+opsx-window.sh find   <change>                                   # read-only: print the change window's id (exit 0), else exit 1
 opsx-window.sh list                                              # windows in the current session (+ remembered <agent>=<model>)
 opsx-window.sh preview-start <change> --cwd <dir> --script <f>   # opsx-preview.sh only: tagged @opsx_preview window
 opsx-window.sh preview-find  <change>                            # opsx-preview.sh only
@@ -155,8 +158,9 @@ Write prompts to a file in the session scratchpad (e.g. `<scratchpad>/opsx-<chan
 
 ## Preconditions — check in this order, fail fast
 
-1. **tmux.** `tmux` must be installed. Being *inside* a session is not required: when `$TMUX` is unset, `ensure` creates (or reuses) a session named after the **project folder** and puts the change window there. Tell the user the session name and `tmux attach -t <session>`. Never fall back to running the work inline.
-2. **Change exists.** `openspec/changes/<change>/` must exist under the current directory. If the name is missing, vague, or ambiguous, run `openspec list --json` and use **AskUserQuestion** to let the user pick from the active changes. **Never guess or auto-select** the change name. **`qa`**, **`review`**, **`security`**, and **`eval`** as the first token are **actions**, not change names — same reserved-word pattern as `list` and `close-all`. Parse:
+1. **`--here` is apply-only.** `--here` works only with `apply`: `/opsx-run <change> apply --here`, `/opsx-run <change> apply --validate --here`, or after the default action (`/opsx-run <change> --here`, `/opsx-run <change> --validate --here`). Any other action given `--here` (`eval`, `review`, `security`, `qa`, `archive`, `status`, `close`, `merge`, `land`, `preview`, free-form text) is refused with "`--here` works only with `apply`" before anything runs: no window is created and no prompt is sent.
+2. **tmux.** `tmux` must be installed. Being *inside* a session is not required: when `$TMUX` is unset, `ensure` creates (or reuses) a session named after the **project folder** and puts the change window there. Tell the user the session name and `tmux attach -t <session>`. Never fall back to running the work inline. The only exception is `apply --here` (see [`apply --here`](#apply---here--this-session-is-the-dispatcher)), which runs in this session without tmux: tmux may be missing and the session may be outside tmux.
+3. **Change exists.** `openspec/changes/<change>/` must exist under the current directory. If the name is missing, vague, or ambiguous, run `openspec list --json` and use **AskUserQuestion** to let the user pick from the active changes. **Never guess or auto-select** the change name. **`qa`**, **`review`**, **`security`**, and **`eval`** as the first token are **actions**, not change names — same reserved-word pattern as `list` and `close-all`. Parse:
    - `/opsx-run <change> qa` / `review` / `security` and `/opsx-run <change> qa "..."` / `review "..."` / `security "..."` — change is named.
    - `/opsx-run qa` / `review` / `security` and `/opsx-run qa "..."` / `review "..."` / `security "..."` — change is omitted; pick it as above, then run the same action. Extra quoted text is **not** free-form window chat: it is extra notes for **ops-qa**, **ops-reviewer**, or **ops-security** respectively.
    - `/opsx-run <change> eval [--agentic]` — change is named. `/opsx-run eval [--agentic]` — change is omitted; pick it as above. `eval` takes no free-form notes (ops-eval works from the specs only).
@@ -169,6 +173,7 @@ Both `openspec` and the window's agent CLI run from the current working director
 | Action | This session does | The window gets |
 |---|---|---|
 | `apply` (default) | `openspec status --change <c> --json` to confirm the change is applyable, then `detect-cli` + `detect-model` + `models` + `ensure` | Apply dispatcher prompt (**ops-applier only** — no eval, review, security, or QA) |
+| `apply --here` / `apply --validate --here` | This session is the dispatcher: `opsx-window.sh find <c>` first (refuse on exit 0), then `openspec status` + `detect-cli` + `detect-model` + `models`, then it runs the `apply` or `validate` steps itself (see [`apply --here`](#apply---here--this-session-is-the-dispatcher)) | Nothing — no window or session is created or used |
 | `apply --validate` | Fire-and-forget: `ensure` the **validate** dispatcher prompt with `--goal-file`. Do **not** set a goal here, do **not** poll | One prompt: window `/goal` + apply → eval → review → security → qa → fix rounds until all PASS/SKIP |
 | `verify` | `openspec validate <c> --strict --json` **and** `openspec status --change <c> --json` inline; report pass/fail with the actual errors | Nothing on pass. On failure, `ensure` a fix prompt (creates the window if it was closed) |
 | `eval` / `eval --agentic` | `detect-cli` + `detect-model` + `ensure` (creates the window if missing). Resolve the change first if the user wrote `/opsx-run eval` | Eval dispatcher prompt — **ops-eval once**; do not auto-fix. `--agentic` also runs L3 checks. Never pass the applier's report |
@@ -188,7 +193,7 @@ Both `openspec` and the window's agent CLI run from the current working director
 
 ## Prompt templates
 
-On **Claude Code**, **Cursor CLI**, and **OpenCode**, every **window** prompt is a **dispatcher**: it must hand work to subagents, not implement in the window itself. **`/goal` lives in that dispatcher window**, and only for `apply --validate`. **You (the caller) never CreateGoal and never wait** — dispatch and return so the user can keep working here. Plain `apply` does not create a goal and does not run review, security, or QA. **`/loop` is a timer — do not use it** (not in this session, not in the window). **Codex CLI** and **Gemini CLI** spawn-by-name is unreliable; those windows still do the work themselves on `opsx/<change>`.
+On **Claude Code**, **Cursor CLI**, and **OpenCode**, every **window** prompt is a **dispatcher**: it must hand work to subagents, not implement in the window itself. **`/goal` lives in that dispatcher window**, and only for `apply --validate`. **You (the caller) never CreateGoal and never wait** (the one exception is `apply --here`, where this session is the dispatcher) — dispatch and return so the user can keep working here. Plain `apply` does not create a goal and does not run review, security, or QA. **`/loop` is a timer — do not use it** (not in this session, not in the window). **Codex CLI** and **Gemini CLI** spawn-by-name is unreliable; those windows still do the work themselves on `opsx/<change>`.
 
 | Host | How to run ops-applier / ops-eval / ops-reviewer / ops-security / ops-qa |
 |---|---|
@@ -206,6 +211,32 @@ When the user passes `--validate` (with `apply` or as the default action's flag)
 2. **The opsx-run window** (the dispatcher that spawns ops-applier / ops-eval / ops-reviewer / ops-security / ops-qa) owns `/goal` and the apply → eval → review → security → qa → fix loop. Put that in the window prompt; never run it here.
 3. **Claude Code has no `CreateGoal`/`UpdateGoal` tools** — a goal is the `/goal <condition>` slash command, which a model cannot call. With `--goal-file` on a Claude window, `ensure` makes the window's first input `/goal <goal> Dispatcher steps: read <prompt file> first and follow it.` (a new window launches with it; a reused one gets it typed), so the goal is set and the turn starts on the dispatcher steps. Claude Code's evaluator re-checks the goal at every stop until it holds. The condition is capped at 4000 characters (`ensure` refuses longer). Other CLIs ignore `--goal-file` and get the prompt as before.
 4. Never `/loop` (timer) in this session or in the window. The window drives continuation by calling subagents with `run_in_background: false` (or equivalent) so *it* blocks, not you. The one sanctioned background subagent is `/opsx-pr`'s **ops-pr-monitor** on Claude Code: a change window that also maintains a PR (`@opsx_pr`) starts it with `run_in_background: true` to wait for PR events and stays idle in between, as the maintain prompt from `pr.sh` says. The gate subagents above always run in the foreground.
+
+Steps 1–2 do not apply to `apply --validate --here`: there the calling session runs the loop itself, as the next section says.
+
+### `apply --here` — this session is the dispatcher
+
+`/opsx-run <change> apply --here` and `/opsx-run <change> apply --validate --here` (also `/opsx-run <change> --here` and `/opsx-run <change> --validate --here` on the default action) run the pipeline in **this calling session** instead of a window. The calling session runs the dispatcher steps itself. It does **not** call `opsx-window.sh ensure` or `send`, creates no tmux window or session, and sets no `/goal`. It works when `tmux` is not installed and when this session is outside tmux.
+
+1. **Refuse when a window owns the change — before anything else.** Run `opsx-window.sh find <change>`. Exit 0 means a window tagged `@opsx_change=<change>` exists (in this tmux session, or in the project session when outside tmux): stop, and tell the user that window `<id>` owns `<change>` and to close it first with `/opsx-run <change> close`. Refuse whatever the window's status, idle and done included: an idle window can still be sent a prompt and write to the same worktree. Exit 1 (no window, no project session, or no tmux) → continue. The check runs once, at the start; a window opened for the same change later from another session is not prevented.
+2. **Caller steps, as for `apply`:** `openspec status --change <change> --json` (refuse when the change is not applyable), `opsx-window.sh detect-cli` and `detect-model`, then `opsx-window.sh models <change> [--agent-cli <cli>] [the user's --<agent>-model flags]`. Relay any warning and build the `<MODELS>` block from its lines. Without a window nothing is remembered: the `window` source never appears, and `--<agent>-model` flags apply to this run only.
+3. **Follow the template under "Window prompts".** Plain `apply --here` follows the **apply** template: ops-applier only, no ops-eval, ops-reviewer, ops-security or ops-qa. `apply --validate --here` follows the **validate** template, steps 1–11, in the same gate order — ops-applier, then ops-eval, ops-reviewer, ops-security, ops-qa — with the same fix rounds: each `FAIL` is fixed by ops-applier with the FINDINGS verbatim, and that gate re-runs until it returns `PASS` or `SKIP`, or apply fails. Same `<MODELS>` block, same `opsx/<change>` branch and `../wt-<change>` worktree. Read the template with these substitutions:
+   - "this window" means this session.
+   - Skip the goal paragraph: no `/goal`, no `CreateGoal` / `UpdateGoal`.
+   - Skip every `opsx-window.sh mark` call (`ask`, `done`, `fail`): no `mark`, no title badge, no `@opsx_*` tmux option. Ask the user directly in this conversation.
+   - Step 9: do not run `opsx-preview.sh` (neither `up` nor `share`). Pass ops-qa `PREVIEW_URL: none — --here runs without tmux previews`, so ops-qa starts the app itself.
+   - "Stop after marking" and "Do not return work to the parent session" become steps 5 and 6 below.
+4. **Per CLI.** On Claude Code, Cursor CLI and OpenCode, start each gate as a subagent in the **foreground** (`run_in_background: false`; Agent / Task / `@ops-<agent>`), so this session blocks on it and continues by itself. Never do a gate's work here. On Codex CLI and Gemini CLI, do the applier, eval, review, security and QA work yourself in this session, in `../wt-<change>` on `opsx/<change>`, as their windows do (eval derives expectations from the specs only, never from the applier's report). There is no `<MODELS>` block for them.
+5. **End and notify.** With `--validate` the run ends only when every gate returned `VERDICT: PASS` or `SKIP` with no leftover P0/P1 FINDINGS, or when apply failed (or reported BLOCKED). Plain `apply --here` ends when ops-applier reports. Then send one `finished` push, `done` on success and `fail` when apply failed, through the `opsx-notify.sh` next to `opsx-window.sh`:
+
+   ```
+   printf '%s\n' "<one-paragraph summary>" | <skills>/opsx-run/opsx-notify.sh send --status done|fail finished here:<change> "<change>: <verdict line>" -
+   ```
+
+   Always pipe the body: `-` reads it from stdin. No `--window` is passed. Without notification settings, `send` does nothing and exits 0.
+6. **Report** to the user: the branch `opsx/<change>` and the worktree `../wt-<change>`, each gate's last `VERDICT:` line with any leftover findings, the number of fix rounds per gate, and whether apply failed.
+
+**Context cost.** `--here` keeps this session busy until the run ends, and every gate report and fix round grows this conversation, so a long run can be compacted mid-pipeline. For long `--validate` runs, prefer the window (`/opsx-run <change> apply --validate`). The worktree and branch hold the state: after a compaction, re-run `apply --validate --here` and the applier reuses the existing branch. No goal is set for the inline run; the user may set a `/goal` by hand before starting if they want one.
 
 ### Window prompts
 
@@ -374,7 +405,7 @@ After every invocation, tell the user:
 - what was dispatched (or, for `verify`, the inline gate result),
 - how to jump to it: `tmux select-window -t <session>:<change>` (or the title `ox ·change` / `ox …change` — lookup still uses the change name).
 
-Never wait on or poll the window — including `apply --validate`. That flag's `/goal` and eval → review → security → qa loop run **inside the change window**. Use `/opsx-run <change> status` later if the user asks. The window title shows work state: `ox ·change` (idle/done, mint on dark), `ox …change` (busy, amber on dark), `ox ✗change` (fail, rose on dark). Busy auto-clears to idle after pane silence if the agent never marks.
+Never wait on or poll the window — including `apply --validate`. (`apply --here` has no window: report as in its section instead.) That flag's `/goal` and eval → review → security → qa loop run **inside the change window**. Use `/opsx-run <change> status` later if the user asks. The window title shows work state: `ox ·change` (idle/done, mint on dark), `ox …change` (busy, amber on dark), `ox ✗change` (fail, rose on dark). Busy auto-clears to idle after pane silence if the agent never marks.
 
 ## Merging a change
 

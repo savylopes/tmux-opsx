@@ -354,6 +354,8 @@ Propose a change the normal OpenSpec way, then hand it to tmux-opsx:
 | `/opsx-run <change> apply --model sonnet-4` | Same, but pins the apply window's model (default: the session that ran `/opsx-run`) |
 | `/opsx-run <change> review --reviewer-model opus` | Same action, but ops-reviewer runs on `opus`; the window remembers it. Also `--applier-model`, `--eval-model`, `--security-model`, `--qa-model` on any action (see [Per-agent models](#per-agent-models)) |
 | `/opsx-run <change> apply --validate` | Fire-and-forget: change window `/goal` runs apply → eval → review → security → qa → fixes until all PASS/SKIP. Caller is not blocked |
+| `/opsx-run <change> apply --here` | Runs the apply in **this** session instead of a window (no tmux needed). Refused while a window owns the change |
+| `/opsx-run <change> apply --validate --here` | Same pipeline as `apply --validate` (eval → review → security → qa → fixes), run in this session. No window, no `/goal`, no preview for QA |
 | `/opsx-run <change> verify` | Runs `openspec validate --strict` + `status` **inline** and reports; only bothers the window if it fails |
 | `/opsx-run <change> eval` | One-shot **ops-eval** in the change window: writes/updates `evals/` checks for the change's scenarios, runs them, judges failures. No auto-fix |
 | `/opsx-run <change> eval --agentic` | Same, plus L3 (agent-in-the-loop) checks |
@@ -385,6 +387,8 @@ Propose a change the normal OpenSpec way, then hand it to tmux-opsx:
 | `/opsx-run <change> close` | Closes that change's window and stops its preview |
 | `/opsx-run close-all` | Closes every tmux-opsx window in the session and stops every preview in the project (asks first) |
 | `/opsx-run list` | Shows the windows in the current session (or the project's, from outside tmux) |
+
+**`--here`: run in this session.** `apply --here` and `apply --validate --here` (also `/opsx-run <change> --validate --here`) make the calling session the dispatcher: it runs the same ops-applier, ops-eval, ops-reviewer, ops-security and ops-qa steps and fix rounds as the window, on the same `opsx/<change>` branch and `../wt-<change>` worktree, and you answer prompts right here. It works without tmux. The session stays busy until the run ends, and every gate report and fix round grows the conversation, so the window is recommended for long `--validate` runs. No `/goal` is set; you can set one by hand before starting. QA gets no preview URL and starts the app itself. If a window already owns the change (`opsx-window.sh find <change>` finds it, in any status), `--here` refuses: close it first with `/opsx-run <change> close`. `--here` works only with `apply`.
 
 #### The whole arc
 
@@ -1168,7 +1172,7 @@ Removes the `opsx` command (only if it is the tmux-opsx launcher), the `/opsx-ru
 
 ## Troubleshooting
 
-**Running outside tmux** — that's fine: `/opsx-run <change>` starts a detached session named after the project folder and puts the change window in it. It tells you the name; attach with `tmux attach -t <project>`. `apply`, `archive`, and free-form instructions all create the window (and the session, if needed) when it is missing. `status` and `list` only look it up. `/opsx-run` never falls back to running the work inline, because the whole point is not blocking your session.
+**Running outside tmux** — that's fine: `/opsx-run <change>` starts a detached session named after the project folder and puts the change window in it. It tells you the name; attach with `tmux attach -t <project>`. `apply`, `archive`, and free-form instructions all create the window (and the session, if needed) when it is missing. `status` and `list` only look it up. `/opsx-run` never falls back to running the work inline, because the whole point is not blocking your session. The one exception is the explicit `apply --here`, which needs no tmux at all.
 
 **The window is named `claude` instead of the change** — something re-enabled tmux's automatic rename. The script disables it per window at creation; check `tmux show-window-options -t <win> automatic-rename`.
 

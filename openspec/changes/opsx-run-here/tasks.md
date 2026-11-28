@@ -1,6 +1,6 @@
 ## 1. Window lookup helper
 
-- [ ] 1.1 Add `opsx-window.sh find <change>`:
+- [x] 1.1 Add `opsx-window.sh find <change>`:
   - prints the id from `find_change_window_quiet` and exits 0;
   - prints nothing and exits 1 when the result is empty or `tmux` is missing;
   - never creates a session;
@@ -10,15 +10,15 @@
 
 ## 2. SKILL.md: flag, preconditions, refusal
 
-- [ ] 2.1 In `skills/opsx-run/SKILL.md`, add the usage lines `/opsx-run <change> apply --here` and `/opsx-run <change> apply --validate --here`.
-- [ ] 2.2 Change the tmux precondition to name `apply --here` as its only exception.
-- [ ] 2.3 Add an `apply --here` row to the actions table.
-- [ ] 2.4 Add the rule that any other action given `--here` is refused before anything runs.
-- [ ] 2.5 Verify 2.1–2.4 with SKILL.md contract checks in `tests/test-run-here.sh` (grep for the usage lines, the precondition exception and the apply-only refusal).
+- [x] 2.1 In `skills/opsx-run/SKILL.md`, add the usage lines `/opsx-run <change> apply --here` and `/opsx-run <change> apply --validate --here`.
+- [x] 2.2 Change the tmux precondition to name `apply --here` as its only exception.
+- [x] 2.3 Add an `apply --here` row to the actions table.
+- [x] 2.4 Add the rule that any other action given `--here` is refused before anything runs.
+- [x] 2.5 Verify 2.1–2.4 with SKILL.md contract checks in `tests/test-run-here.sh` (grep for the usage lines, the precondition exception and the apply-only refusal).
 
 ## 3. SKILL.md: the `--here` section
 
-- [ ] 3.1 Add a `### apply --here — this session is the dispatcher` section after the `apply --validate` section. It must say:
+- [x] 3.1 Add a `### apply --here — this session is the dispatcher` section after the `apply --validate` section. It must say:
   - first run `opsx-window.sh find <change>`, and refuse on exit 0 (any status) with the window id and `/opsx-run <change> close`;
   - then run `openspec status`, `detect-cli`, `detect-model` and `models` as for `apply`, with model flags applying to this run only;
   - follow the `apply` or `validate` template with the D1 substitutions: no `ensure`/`send`/`/goal`/`mark`, and `PREVIEW_URL: none — --here runs without tmux previews`;
@@ -32,7 +32,7 @@
 
 ## 4. README and install
 
-- [ ] 4.1 Add `apply --here` and `apply --validate --here` to the `/opsx-run` usage in `README.md`, with a short paragraph on the busy session, the context growth, the window recommendation and the refusal when a window owns the change.
+- [x] 4.1 Add `apply --here` and `apply --validate --here` to the `/opsx-run` usage in `README.md`, with a short paragraph on the busy session, the context growth, the window recommendation and the refusal when a window owns the change.
 
   Verify with the README part of the "Cost note" check.
-- [ ] 4.2 Run `./install.sh` in a scratch HOME. Verify that the installed `~/.claude/skills/opsx-run/SKILL.md` contains `--here` and that `opsx-window.sh find` is present. Then run `bash tests/test-run-here.sh` and `openspec validate opsx-run-here --strict`, and verify both pass.
+- [x] 4.2 Run `./install.sh` in a scratch HOME. Verify that the installed `~/.claude/skills/opsx-run/SKILL.md` contains `--here` and that `opsx-window.sh find` is present. Then run `bash tests/test-run-here.sh` and `openspec validate opsx-run-here --strict`, and verify both pass.
