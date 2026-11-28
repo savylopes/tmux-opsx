@@ -28,10 +28,16 @@ Layers (Linux only, no privileges, no user namespace needed):
               Landlock (truncate(2) by path, open with O_TRUNC); with
               --seccomp, --deny-truncate denies truncate(2) as hardening (an
               O_TRUNC open still truncates, so that filesystem is partial).
-  --seccomp   a seccomp filter: socket(AF_UNIX, ...) and io_uring_setup fail
-              with EPERM, and so does every syscall of a foreign ABI (x32,
-              32-bit compat), so host Unix sockets (tmux, ssh-agent, D-Bus,
-              docker) cannot be reached. Setting or removing an extended
+  --seccomp   a seccomp filter: socket() succeeds only for AF_INET and
+              AF_INET6, every other family (AF_UNIX, AF_VSOCK, AF_NETLINK,
+              AF_PACKET, AF_BLUETOOTH, AF_ALG, ...) fails with EAFNOSUPPORT,
+              and socketpair() only for AF_UNIX SOCK_STREAM (an unnamed pair,
+              which asyncio and libuv need and which reaches nothing else); so
+              host Unix sockets (tmux, ssh-agent, D-Bus, docker) and host vsock
+              services (CID 1, the hypervisor) cannot be reached, whatever the
+              network namespace. io_uring_setup fails with EPERM, and so does
+              every syscall of a foreign ABI (x32, 32-bit compat). Setting or
+              removing an extended
               attribute fails with EOPNOTSUPP (tools treat that as a file
               system without xattrs). With --deny-truncate, truncate(2) by
               path fails with EPERM (ftruncate on a descriptor opened for
@@ -69,10 +75,10 @@ DEV_DEFAULT = (("/dev/null", FS_WRITE_FILE | FS_READ_FILE | FS_TRUNCATE),
                ("/dev/urandom", FS_READ_FILE))
 
 ARCHES = {
-    # machine: (AUDIT_ARCH, socket nr, io_uring_setup nr, x32 bit check,
-    #           truncate nr, setxattr/removexattr family nrs)
-    "x86_64": (0xC000003E, 41, 425, True, 76, (188, 189, 190, 197, 198, 199, 463, 466)),
-    "aarch64": (0xC00000B7, 198, 425, False, 45, (5, 6, 7, 14, 15, 16, 463, 466)),
+    # machine: (AUDIT_ARCH, (socket nr, socketpair nr), io_uring_setup nr,
+    #           x32 bit check, truncate nr, setxattr/removexattr family nrs)
+    "x86_64": (0xC000003E, (41, 53), 425, True, 76, (188, 189, 190, 197, 198, 199, 463, 466)),
+    "aarch64": (0xC00000B7, (198, 199), 425, False, 45, (5, 6, 7, 14, 15, 16, 463, 466)),
 }
 
 libc = ctypes.CDLL(None, use_errno=True)
@@ -182,9 +188,11 @@ def bpf_program(deny_truncate=False):
     m = platform.machine()
     if platform.system() != "Linux" or m not in ARCHES:
         raise OSError("seccomp filter not built for %s %s" % (platform.system(), m))
-    arch, nr_socket, nr_uring, x32, nr_truncate, nr_xattr = ARCHES[m]
-    LD, JEQ, JGE, RET = 0x20, 0x15, 0x35, 0x06
+    arch, (nr_socket, nr_pair), nr_uring, x32, nr_truncate, nr_xattr = ARCHES[m]
+    LD, JEQ, JGE, RET, AND = 0x20, 0x15, 0x35, 0x06, 0x54
     ALLOW, EPERM, ENOTSUP = 0x7FFF0000, 0x00050000 | 1, 0x00050000 | 95
+    EAFNOSUPPORT = 0x00050000 | 97
+    AF_UNIX, AF_INET, AF_INET6, SOCK_STREAM, SOCK_TYPE_MASK = 1, 2, 10, 1, 0xF
     # (code, jt-label, jf-label, k); labels resolve to the next instruction (None)
     # or to "allow" / "deny" / "arg".
     prog = [("ld", None, None, 4),                       # seccomp_data.arch
@@ -197,12 +205,24 @@ def bpf_program(deny_truncate=False):
         prog.append(("jeq", "deny", None, nr_truncate))
     for nr in nr_xattr:
         prog.append(("jeq", "notsup", None, nr))
-    prog += [("jeq", "arg", "allow", nr_socket),
-             ("label:arg",),
-             ("ld", None, None, 16),                     # args[0] low 32 bits
-             ("jeq", "deny", "allow", 1),                # AF_UNIX
+    # Sockets by allowlist: a family the network namespace does not confine
+    # (AF_UNIX, AF_VSOCK, ...) must not be reachable, and a denylist misses
+    # the next one.
+    prog += [("jeq", "sock", None, nr_socket),
+             ("jeq", "pair", "allow", nr_pair),
+             ("label:sock",),
+             ("ld", None, None, 16),                     # args[0] (domain), low 32 bits
+             ("jeq", "allow", None, AF_INET),
+             ("jeq", "allow", "nofam", AF_INET6),
+             ("label:pair",),
+             ("ld", None, None, 16),
+             ("jeq", None, "nofam", AF_UNIX),
+             ("ld", None, None, 24),                     # args[1] (type), low 32 bits
+             ("and", None, None, SOCK_TYPE_MASK),        # without SOCK_CLOEXEC/NONBLOCK
+             ("jeq", "allow", "nofam", SOCK_STREAM),
              ("label:allow",), ("ret", None, None, ALLOW),
              ("label:deny",), ("ret", None, None, EPERM),
+             ("label:nofam",), ("ret", None, None, EAFNOSUPPORT),
              ("label:notsup",), ("ret", None, None, ENOTSUP)]
     labels, ins = {}, []
     for p in prog:
@@ -210,7 +230,7 @@ def bpf_program(deny_truncate=False):
             labels[p[0][6:]] = len(ins)
         else:
             ins.append(p)
-    codes = {"ld": LD, "jeq": JEQ, "jge": JGE, "ret": RET}
+    codes = {"ld": LD, "jeq": JEQ, "jge": JGE, "ret": RET, "and": AND}
     out = b""
     for i, (op, jt, jf, k) in enumerate(ins):
         def off(lbl):
@@ -250,11 +270,14 @@ def probe():
     def sc():
         apply_seccomp(True)
         import socket
-        try:
-            socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-        except OSError:
-            return
-        raise OSError("AF_UNIX socket still allowed")
+        # AF_UNIX and AF_NETLINK (always built in) refused, AF_INET allowed.
+        for fam in (socket.AF_UNIX, socket.AF_NETLINK):
+            try:
+                socket.socket(fam, socket.SOCK_DGRAM).close()
+            except OSError:
+                continue
+            raise OSError("socket family %d still allowed" % fam)
+        socket.socket(socket.AF_INET, socket.SOCK_STREAM).close()
     seccomp = try_in_child(sc)
     print("landlock=%d" % abi)
     print("seccomp=%s" % ("yes" if seccomp else "no"))

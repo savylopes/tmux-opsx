@@ -72,7 +72,7 @@
 #             when the plan already has max-spikes spikes.
 # spike probe [--network]
 #             prints the lines an exec on this host would be logged with
-#             (network, filesystem, unix sockets, processes, isolation:
+#             (network, filesystem, sockets, processes, isolation:
 #             full|partial), so the approval can show them. Needs no plan.
 # spike exec <plan> <id> -- <command...>
 #             runs the argv without a shell, in the worktree, under the timeout,
@@ -86,13 +86,17 @@
 #             no ref, reflog, object or worktree git dir is writable), and
 #             of /dev only null, zero, full,
 #             random and urandom (Landlock; below Landlock ABI 3, which does
-#             not check truncation, "filesystem: partial"), no Unix
-#             sockets and no xattr changes (seccomp); the
+#             not check truncation, "filesystem: partial"), sockets of
+#             AF_INET/AF_INET6 only (no Unix or vsock socket; "sockets: inet
+#             only") and no xattr changes (seccomp); the
 #             last two through spike-sandbox.py next to this script. The
 #             command can re-open its output (/dev/stdout, /dev/stderr); each
-#             file it writes is capped at 1 GiB. The modes of the spike's state
-#             files and of the directories above the checkout are restored
-#             after it (flagged in exec.log, execs.tsv and result.md), and an
+#             file it writes is capped at 1 GiB. The exact modes of the spike's
+#             state files, of the directories from the checkout down to the
+#             spike, of <checkout>/.git, of the directories above the checkout
+#             and of the spikes root and its parents are recorded before it and
+#             restored after it; that, and a scratch dir that could not be
+#             removed, is flagged in exec.log, execs.tsv and result.md. An
 #             exec that cannot be logged fails loudly (exit 2). The timeout
 #             and network value in spike.meta are checked again. Appends the
 #             command, what was enforced (isolation: full|partial), the output
@@ -145,7 +149,18 @@ fi
 SECTIONS=("Goal and scope" "Decisions" "Answers" "Spikes" "Conformance" "Found out of scope" "User answers" "Not covered" "Risks and notes for the proposal")
 TMPF=""
 SCRATCH=""
-trap 'rm -f "$TMPF" "$TMPF.s" "$TMPF.o"; if [ -n "$SCRATCH" ]; then rm -rf -- "$SCRATCH"; fi' EXIT
+# scratch_unlock <dir>: u+rwx on every directory in it (not on files: a hard
+# link would carry the change elsewhere), so rm -rf can remove what a command
+# made unwritable. find runs chmod on a directory before reading it.
+scratch_unlock() { if [ -d "$1" ] && [ ! -L "$1" ]; then find "$1" -type d ! -perm -700 -exec chmod u+rwx {} \; 2>/dev/null || true; fi; return 0; }
+# on_exit: the cleanup, which cannot change the exit code.
+on_exit() {
+  local rc=$?
+  rm -f "$TMPF" "$TMPF.s" "$TMPF.o" 2>/dev/null || true
+  if [ -n "$SCRATCH" ]; then scratch_unlock "$SCRATCH"; rm -rf -- "$SCRATCH" 2>/dev/null || true; fi
+  exit "$rc"
+}
+trap on_exit EXIT
 
 HERE=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)
 QS=${OPSX_QUESTIONS_SH:-$HERE/../opsx-questions/questions.sh}
@@ -722,7 +737,7 @@ open_worktree() {
 # wt_git <wt> <git args...>: git in the spike worktree, which the exec shaped
 # (a nested repository's config, .gitattributes filters, config.worktree), so
 # it runs confined like an exec where the host allows it: no network, the
-# filesystem read-only, no Unix sockets, a scrubbed environment, no optional
+# filesystem read-only, inet sockets only, a scrubbed environment, no optional
 # locks; with the gitdir and common dir recorded at spike new and no fsmonitor.
 # wt_git_prepare (in the main shell, before wt_git) probes the layers once,
 # creates the scratch HOME and sets WT_GIT_CONFINED to yes or no.
@@ -776,6 +791,9 @@ spike_new() {
   wt=$sroot/$(project_name)-$plan-$id
   [ ! -e "$wt" ] || die "$wt already exists; remove it or pick another spike id."
   git -C "$ROOT" rev-parse --verify -q HEAD >/dev/null || die "the repository has no commit to branch a spike from."
+  # The refs before anything is created, so a failure leaves nothing behind.
+  local refs
+  refs=$(repo_refs) || die "cannot list the refs of the repository; no spike was created."
   git -C "$ROOT" worktree add --detach -q "$wt" HEAD >/dev/null 2>&1 || die "git worktree add failed for $wt."
   local gitfile admin common
   gitfile=$(cat -- "$wt/.git"); admin=${gitfile#gitdir: }
@@ -784,7 +802,7 @@ spike_new() {
   printf '%s\n' "$ROOT" > "$wt.repo"
   mkdir -p "$PD/spikes/$id"
   : > "$PD/spikes/$id/exec.log"; : > "$PD/spikes/$id/execs.tsv"
-  repo_refs > "$PD/spikes/$id/refs.before" || die "cannot list the refs of the repository."
+  printf '%s\n' "$refs" | sed '/^$/d' > "$PD/spikes/$id/refs.before"
   printf 'state=open\nrefs=recorded\nworktree=%s\nnetwork=%s\ntimeout=%s\ncreated=%s\nhead=%s\ngitdir=%s\ncommondir=%s\n' \
     "$wt" "$net" "$to" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$(git -C "$ROOT" rev-parse HEAD)" "$admin" "$common" > "$PD/spikes/$id/spike.meta"
   printf '%s\n' "$wt"
@@ -866,11 +884,11 @@ isolation_lines() {
   if [ "$SB_FS_FULL" = yes ]; then fslog="filesystem: read-only outside the worktree"
   elif [ "$SB_FS" = yes ]; then fslog="filesystem: partial (landlock ABI $LL_ABI lacks truncate)"
   else fslog="filesystem: not enforced"; fi
-  if [ "$SB_SOCK" = yes ]; then socklog="unix sockets: blocked"; else socklog="unix sockets: not enforced"; fi
+  if [ "$SB_SOCK" = yes ]; then socklog="sockets: inet only"; else socklog="sockets: not enforced"; fi
   if [ "$UNS_PID" = yes ]; then proclog="processes: killed when the command ends"; else proclog="processes: not enforced"; fi
   [ "$net" = no ] && [ "$UNS_NET" = no ] && gaps+=(network)
   [ "$SB_FS_FULL" = no ] && gaps+=(filesystem)
-  [ "$SB_SOCK" = no ] && gaps+=("unix sockets")
+  [ "$SB_SOCK" = no ] && gaps+=(sockets)
   [ "$UNS_PID" = no ] && gaps+=(processes)
   if [ "${#gaps[@]}" -eq 0 ]; then iso="isolation: full"
   else iso="isolation: partial ($(IFS=,; printf '%s' "${gaps[*]}" | sed 's/,/, /g') not enforced)"; fi
@@ -924,6 +942,60 @@ spike_modes() {
   return 0
 }
 
+# modes_record <plan> <id> / modes_restore: around an exec, the exact modes
+# (setgid and sticky bits included) of the spike's state files, the chain from
+# the checkout down to the spike dir, <checkout>/.git, the directories above
+# the checkout, and the spikes root and its parents. Only paths the user owns
+# that are not symlinks; restored shallowest first, so a lower path is
+# reachable when its turn comes. A path that is gone or became a symlink is
+# not followed (nor anything below it) and is flagged NOT restored, like a
+# mode chmod could not put back. Each restore goes to SPIKE_MODES_FIXED.
+MODE_PATHS=(); MODE_VALS=()
+modes_record() {
+  local plan=$1 id=$2 c=() a p m
+  MODE_PATHS=(); MODE_VALS=()
+  a=$ROOT
+  while [ "$a" != / ] && [ -n "$a" ]; do a=$(dirname -- "$a"); c+=("$a"); done
+  c+=("$ROOT" "$ROOT/.git" "$ROOT/.opsx" "$ROOT/.opsx/plans" "$ROOT/.opsx/plans/$plan" "$ROOT/.opsx/plans/$plan.md"
+      "$ROOT/.opsx/plans/$plan/meta" "$ROOT/.opsx/plans/$plan/spikes" "$SD"
+      "$SD/spike.meta" "$SD/exec.log" "$SD/execs.tsv" "$SD/refs.before")
+  a=$(spikes_root)
+  while [ "$a" != / ] && [ -n "$a" ] && [ "$a" != . ]; do c+=("$a"); a=$(dirname -- "$a"); done
+  # Deduplicated (the chains meet at $HOME or /), sorted by depth.
+  while IFS= read -r p; do
+    [ -n "$p" ] || continue
+    if [ -e "$p" ] && [ ! -L "$p" ] && [ -O "$p" ]; then
+      m=$(file_mode "$p"); [ -n "$m" ] || continue
+      MODE_PATHS+=("$p"); MODE_VALS+=("$m")
+    fi
+  done < <(printf '%s\n' "${c[@]}" | awk '!seen[$0]++ { n = gsub("/", "/"); print n "\t" $0 }' | LC_ALL=C sort -n -s -k1,1 | cut -f2-)
+}
+modes_restore() {
+  local i p m bad=() b skip
+  for (( i = 0; i < ${#MODE_PATHS[@]}; i++ )); do
+    p=${MODE_PATHS[$i]}; m=${MODE_VALS[$i]}; skip=no
+    for b in "${bad[@]+"${bad[@]}"}"; do case $p in "$b"/*) skip=yes ;; esac; done
+    [ "$skip" = no ] || continue
+    if [ -L "$p" ] || [ ! -e "$p" ]; then
+      bad+=("$p")
+      SPIKE_MODES_FIXED="$SPIKE_MODES_FIXED${SPIKE_MODES_FIXED:+, }$p (NOT restored: removed or replaced, was $m)"
+      printf 'plan: warning: %s was removed or replaced by the command; its mode (%s) was not restored, check it by hand\n' "$(one_line "$p")" "$m" >&2
+      continue
+    fi
+    [ "$(file_mode "$p")" != "$m" ] || continue
+    # Five digits (00755): GNU chmod clears a directory's setuid/setgid bits
+    # only with the extra leading zero.
+    if chmod "$(printf '%05d' "$m")" -- "$p" 2>/dev/null && [ "$(file_mode "$p")" = "$m" ]; then
+      SPIKE_MODES_FIXED="$SPIKE_MODES_FIXED${SPIKE_MODES_FIXED:+, }$p"
+      printf 'plan: warning: restored the mode of %s (changed by the command)\n' "$(one_line "$p")" >&2
+    else
+      SPIKE_MODES_FIXED="$SPIKE_MODES_FIXED${SPIKE_MODES_FIXED:+, }$p (NOT restored: was $m)"
+      printf 'plan: warning: the command changed the mode of %s and it could not be restored to %s; fix it by hand\n' "$(one_line "$p")" "$m" >&2
+    fi
+  done
+  return 0
+}
+
 spike_exec() {
   [ $# -ge 2 ] || die "usage: plan.sh spike exec <plan> <id> -- <command...>"
   local plan=$1 id=$2
@@ -973,14 +1045,10 @@ spike_exec() {
   # directory above the checkout); the command does not inherit them.
   n=$(( $(wc -l < "$SD/execs.tsv") + 1 ))
   exec 7>>"$SD/exec.log" 8>>"$SD/execs.tsv" || die "cannot open the exec log of spike $id; the command was not run."
-  # The modes of the directories above the checkout, restored after the
-  # command (chmod is not a Landlock right).
-  local anc=() ancm=() a
-  a=$ROOT
-  while [ "$a" != / ] && [ -n "$a" ]; do
-    a=$(dirname -- "$a")
-    if [ -d "$a" ] && [ ! -L "$a" ] && [ -O "$a" ]; then anc+=("$a"); ancm+=("$(file_mode "$a")"); fi
-  done
+  # The exact modes of everything the command could chmod that a spike
+  # command or another user relies on, restored after it (chmod is not a
+  # Landlock right).
+  modes_record "$plan" "$id"
   start=$(date +%s)
   # Appended (>>), so a command that re-opens /dev/stdout leaves no NUL hole;
   # ulimit -f caps each file the command writes (its output, scratch files)
@@ -992,22 +1060,21 @@ spike_exec() {
   # The command may have changed the modes of the logs (chmod is not covered
   # by Landlock): restore them, and fail loudly when the record cannot be made.
   # From / down, so a lower directory is reachable when it is restored.
-  local i
-  for (( i = ${#anc[@]} - 1; i >= 0; i-- )); do
-    a=${anc[$i]}
-    if [ -n "${ancm[$i]}" ] && [ "$(file_mode "$a")" != "${ancm[$i]}" ]; then
-      if chmod "${ancm[$i]}" -- "$a" 2>/dev/null; then
-        SPIKE_MODES_FIXED="$SPIKE_MODES_FIXED${SPIKE_MODES_FIXED:+, }$a"
-        printf 'plan: warning: restored the mode of %s (changed by the command)\n' "$(one_line "$a")" >&2
-      else
-        SPIKE_MODES_FIXED="$SPIKE_MODES_FIXED${SPIKE_MODES_FIXED:+, }$a (NOT restored: was ${ancm[$i]})"
-        printf 'plan: warning: the command changed the mode of %s and it could not be restored to %s; fix it by hand\n' "$(one_line "$a")" "${ancm[$i]}" >&2
-      fi
-    fi
-  done
+  modes_restore
   spike_modes "$plan" "$id"
+  # The scratch dir now, so a leftover is logged: the command may have made
+  # parts of it unwritable (chmod 555 on a subdirectory).
+  local leftover=""
+  scratch_unlock "$SCRATCH"
+  rm -rf -- "$SCRATCH" 2>/dev/null || true
+  if [ -e "$SCRATCH" ] || [ -L "$SCRATCH" ]; then
+    leftover="warning: scratch dir not removed: $(one_line "$SCRATCH")"
+    printf 'plan: %s; remove it by hand\n' "$leftover" >&2
+  fi
+  SCRATCH=""
   local warn=""
   [ -z "$SPIKE_MODES_FIXED" ] || warn="warning: modes restored after the command: $(one_line "$SPIKE_MODES_FIXED")"
+  [ -z "$leftover" ] || warn="$warn${warn:+; }$leftover"
   local unlogged="plan: the command ran (exit $rc) but could not be logged in $SD/exec.log or execs.tsv; treat spike $id as suspect"
   {
     printf '=== exec %s %s\n' "$n" "$(date -u +%Y-%m-%dT%H:%M:%SZ)"
@@ -1062,6 +1129,15 @@ spike_done() {
   spike_dir "$plan" "$id"
   local wt entry st path copied=() skipped=() deleted=() size total=0 over=0
   wt=$(open_worktree)
+  # refs.before is read before anything is copied: one that cannot be read
+  # stops spike done with the spike dir unchanged (spike abort then leaves
+  # no partial copy).
+  local refs_before="" has_refs=no
+  if [ -e "$SD/refs.before" ] || [ -L "$SD/refs.before" ] || [ "$(spike_get refs)" = recorded ]; then
+    has_refs=yes
+    [ -f "$SD/refs.before" ] && [ ! -L "$SD/refs.before" ] && refs_before=$(cat -- "$SD/refs.before") \
+      || die "cannot read $SD/refs.before (removed or made unreadable, e.g. by an exec); the repository changes of spike $id cannot be checked. Compare the refs by hand, then run spike abort."
+  fi
   wt_git_prepare
   # Added, changed, untracked and git-ignored files (NUL-separated, no rename
   # pairs; -uall lists each file inside an untracked or ignored directory). The
@@ -1093,13 +1169,11 @@ spike_done() {
   # Repository changes the spike made: refs created, changed or deleted, and
   # commits in the worktree. Reported, not undone.
   local f repo_changes=() wthead line
-  if [ -e "$SD/refs.before" ] || [ "$(spike_get refs)" = recorded ]; then
-    # Read before result.md is written and the worktree removed: a
-    # refs.before or a ref list that cannot be read stops spike done (the
-    # spike stays open) instead of reporting no change.
-    local before now
-    [ -f "$SD/refs.before" ] && [ ! -L "$SD/refs.before" ] && before=$(cat -- "$SD/refs.before") \
-      || die "cannot read $SD/refs.before (removed or made unreadable, e.g. by an exec); the repository changes of spike $id cannot be checked. Compare the refs by hand, then run spike abort."
+  if [ "$has_refs" = yes ]; then
+    # Before result.md is written and the worktree removed: a ref list that
+    # cannot be read stops spike done (the spike stays open) instead of
+    # reporting no change.
+    local before=$refs_before now
     now=$(repo_refs) || die "cannot list the refs of the repository; spike $id was not closed."
     while IFS= read -r line; do
       [ -n "$line" ] && repo_changes+=("$line")

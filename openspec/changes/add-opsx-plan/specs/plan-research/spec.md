@@ -298,18 +298,22 @@ When the spike was created without `--network`, `plan.sh spike exec` SHALL run t
 - **THEN** none of them is printed and `HOME` is a scratch directory removed after the exec
 
 ### Requirement: Spike exec sockets and processes
-Where the host allows it, `plan.sh spike exec` SHALL block the creation of Unix sockets, and SHALL kill every process of the exec when the command ends or the timeout fires.
+Where the host allows it, `plan.sh spike exec` SHALL let the command create sockets of the `AF_INET` and `AF_INET6` families only (every other family, `AF_UNIX` and `AF_VSOCK` included, fails, and `socketpair()` works only for an `AF_UNIX` `SOCK_STREAM` pair), log that as `sockets: inet only`, and SHALL kill every process of the exec when the command ends or the timeout fires.
 
 #### Scenario: No host Unix socket from a spike
 - **WHEN** a spike runs `tmux -S <socket of a private tmux server> new-window -d '<command>'`, on a host with seccomp
-- **THEN** no window is created, the command does not run, and the exec log has `unix sockets: blocked`
+- **THEN** no window is created, the command does not run, and the exec log has `sockets: inet only`
+
+#### Scenario: No vsock socket from a spike
+- **WHEN** a spike runs a command that calls `socket(AF_VSOCK, SOCK_STREAM)`, `socket(AF_NETLINK, SOCK_RAW)` and `socket(AF_INET, SOCK_STREAM)`, on a host with seccomp
+- **THEN** the first two fail with `EAFNOSUPPORT`, whether or not vsock is loaded, and the third succeeds
 
 #### Scenario: No process outlives the exec
 - **WHEN** a spike with `--timeout 3` runs `setsid -f bash -c 'sleep 2; echo survived > f'`, and then a command that leaves a background child and times out, on a host with unprivileged user and PID namespaces
 - **THEN** neither child writes its file and the exec log has `processes: killed when the command ends`
 
 ### Requirement: Spike isolation recorded
-`plan.sh spike exec` SHALL log, per exec, what was enforced: the network line, `filesystem:`, `unix sockets:`, `processes:` and `isolation: full`, or `not enforced` for a layer the host lacks and `isolation: partial (...)`. `result.md` SHALL list that state per exec, not the value in `spike.meta`. A layer the sandbox was asked for and cannot apply SHALL stop the exec before the command runs.
+`plan.sh spike exec` SHALL log, per exec, what was enforced: the network line, `filesystem:`, `sockets:`, `processes:` and `isolation: full`, or `not enforced` for a layer the host lacks and `isolation: partial (...)`. `result.md` SHALL list that state per exec, not the value in `spike.meta`. A layer the sandbox was asked for and cannot apply SHALL stop the exec before the command runs.
 
 #### Scenario: Isolation recorded per exec
 - **WHEN** a spike runs `plan.sh spike exec p S1 -- true` and `plan.sh spike done`
@@ -334,7 +338,7 @@ Below Landlock ABI 3, which does not check truncation, `plan.sh spike exec` SHAL
 - **THEN** the exec log has `filesystem: partial (landlock ABI 2 lacks truncate)` and an `isolation: partial` line that names the filesystem
 
 ### Requirement: Spike exec always logged
-`plan.sh spike exec` SHALL restore the modes of the spike's state files (`refs.before` included) and of the directories above the checkout after the command, and flag that exec in the exec log, `execs.tsv` and `result.md`. It SHALL refuse to run the command when the exec log cannot be written, and SHALL exit 2 when the record of an exec that ran cannot be written.
+`plan.sh spike exec` SHALL restore the modes of the spike's state files (`refs.before` included) after the command, and flag that exec in the exec log, `execs.tsv` and `result.md`. It SHALL refuse to run the command when the exec log cannot be written, and SHALL exit 2 when the record of an exec that ran cannot be written.
 
 #### Scenario: Exec chmods its logs
 - **WHEN** an exec runs `chmod 444` on its own `exec.log` and `execs.tsv`, another exec runs, and `plan.sh spike done` runs
@@ -344,8 +348,30 @@ Below Landlock ABI 3, which does not check truncation, `plan.sh spike exec` SHAL
 - **WHEN** branch `feature` exists, an exec runs `chmod 000` on its spike's `refs.before`, `feature` is deleted in the main checkout, and `plan.sh spike done p S1 --verdict confirmed` runs
 - **THEN** `result.md` lists `ref deleted: refs/heads/feature` under `## Repository changes`, and `execs.tsv` and `result.md` flag exec 1 with `warning: modes restored`
 
+### Requirement: Spike exec exact modes restored
+Before the command, `plan.sh spike exec` SHALL record the exact modes of the spike's state files, of the directories from the checkout down to the spike, of the checkout's `.git`, of the directories above the checkout and of the spikes root and its parents. After it, it SHALL restore each changed one, flag the exec in the exec log, `execs.tsv` and `result.md`, and write `NOT restored` for a mode it cannot put back.
+
+#### Scenario: Exec chmods a directory above the checkout
+- **WHEN** an exec runs `chmod 000` on a directory above the checkout
+- **THEN** that directory has its old mode again, the exec is in `exec.log` and `execs.tsv`, and both have `warning: modes restored after the command: <directory>`
+
+#### Scenario: Mode that cannot be restored
+- **WHEN** an exec changes the mode of a directory above the checkout and `plan.sh` cannot change it back
+- **THEN** `exec.log` and `execs.tsv` have `<directory> (NOT restored: was <mode>)` and stderr says to fix it by hand
+
+#### Scenario: Exact modes restored
+- **WHEN** execs run `chmod 0666` on `spike.meta` and `exec.log`, `chmod 0777` on the checkout, `chmod 000` on the checkout's `.git` and `chmod 000` on the parent of the spikes root
+- **THEN** each of those has its old mode after its exec, and `execs.tsv` flags each exec with `warning: modes restored`
+
+### Requirement: Spike exec scratch removed
+`plan.sh spike exec` SHALL remove the exec's scratch directory before it writes the exec's record, even when the command made parts of it unwritable, SHALL flag the exec in the exec log and `execs.tsv` when it cannot, and SHALL exit with the logged exit code.
+
+#### Scenario: Scratch directory made unwritable
+- **WHEN** an exec runs `sh -c 'mkdir $TMPDIR/a && echo leak > $TMPDIR/a/f && chmod 555 $TMPDIR/a'`
+- **THEN** the scratch directory is gone, `plan.sh` exits 0, and the exec log has `exit: 0`
+
 ### Requirement: Spike isolation shown before approval
-`plan.sh spike probe [--network]` SHALL print the network, `filesystem:`, `unix sockets:`, `processes:` and `isolation:` lines an exec on this host would be logged with. The skill SHALL show them with the spike plan before `run | edit | skip`.
+`plan.sh spike probe [--network]` SHALL print the network, `filesystem:`, `sockets:`, `processes:` and `isolation:` lines an exec on this host would be logged with. The skill SHALL show them with the spike plan before `run | edit | skip`.
 
 #### Scenario: Probe before approval
 - **WHEN** `plan.sh spike probe` runs, with no plan

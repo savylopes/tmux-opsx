@@ -342,12 +342,40 @@ if command -v tmux >/dev/null 2>&1; then
     sleep 1
     nw=$(env -u TMUX tmux -S "$TS" list-windows 2>/dev/null | wc -l)
     if [ "$HAS_SC" = yes ]; then
-      ok "Unix socket blocked: a spike cannot drive a tmux server (private tmux -L server)" '[ ! -e "$wt7/tmux.out" ] && [ "$nw" -eq 1 ] && grep -qx "unix sockets: blocked" "$L7"'
+      ok "Unix socket blocked: a spike cannot drive a tmux server (private tmux -L server)" '[ ! -e "$wt7/tmux.out" ] && [ "$nw" -eq 1 ] && grep -qx "sockets: inet only" "$L7"'
     else
-      ok "Unix socket layer missing: logged as not enforced" 'grep -qx "unix sockets: not enforced" "$L7"'
+      ok "Socket layer missing: logged as not enforced" 'grep -qx "sockets: not enforced" "$L7"'
     fi
   fi
   env -u TMUX TMUX_TMPDIR="$TT" tmux -L opsxsec kill-server 2>/dev/null; rm -rf "$TT"
+fi
+# S5-F1: sockets by allowlist. AF_VSOCK is not confined by the network
+# namespace (host CID 1, the hypervisor CID 2), so socket() itself must fail,
+# whether or not vsock is loaded; AF_NETLINK (always built in) shows the
+# filter refuses a family the kernel would allow; AF_INET still works.
+if [ "$HAS_SC" = yes ]; then
+  cat > "$wt7/fam.py" <<'PY'
+import errno, socket
+def t(name, fam, ty):
+    try:
+        socket.socket(fam, ty).close()
+        print(name, "ok")
+    except OSError as e:
+        print(name, errno.errorcode.get(e.errno, e.errno))
+t("vsock", socket.AF_VSOCK, socket.SOCK_STREAM)
+t("netlink", socket.AF_NETLINK, socket.SOCK_RAW)
+t("unix", socket.AF_UNIX, socket.SOCK_DGRAM)
+t("inet", socket.AF_INET, socket.SOCK_STREAM)
+try:
+    a, b = socket.socketpair(socket.AF_UNIX, socket.SOCK_DGRAM); print("pair-dgram ok")
+except OSError as e:
+    print("pair-dgram", errno.errorcode.get(e.errno, e.errno))
+a, b = socket.socketpair(); print("pair-stream ok")
+PY
+  out=$(cd "$R7" && "$P" spike exec s S1 -- python3 -I fam.py 2>&1); rc=$?
+  want=$(printf 'vsock EAFNOSUPPORT\nnetlink EAFNOSUPPORT\nunix EAFNOSUPPORT\ninet ok\npair-dgram EAFNOSUPPORT\npair-stream ok')
+  ok "S5-F1: socket() only for AF_INET/AF_INET6: AF_VSOCK, AF_NETLINK and AF_UNIX refused, a SOCK_STREAM socketpair allowed" '[ $rc -eq 0 ] && [ "$out" = "$want" ] && grep -qx "sockets: inet only" "$L7"'
+  rm -f "$wt7/fam.py"
 fi
 (cd "$R7" && "$P" spike exec s S1 -- setsid -f bash -c 'sleep 2; echo survived > survivor.txt' >/dev/null 2>&1)
 (cd "$R7" && "$P" spike exec s S1 -- bash -c '(sleep 4; echo survived > survivor2.txt) & sleep 10' >/dev/null 2>&1); rc=$?
@@ -403,9 +431,10 @@ ok "S4-F1: an exec that chmods refs.before: the ref deletion is still reported a
 ok "S4-F4: execs.tsv and result.md flag the exec whose modes were restored" 'awk -F"\t" "\$1 == 1 && \$6 ~ /^warning: modes restored/ { f = 1 } END { exit !f }" "$M8/execs.tsv" && grep -q "^- exec 1: .*) warning: modes restored after the command: " "$M8/result.md"'
 (cd "$R8" && "$P" spike new p S3 >/dev/null)
 M8b=$R8/.opsx/plans/p/spikes/S3
-rm -f "$M8b/refs.before"; mkdir "$M8b/refs.before"
+rm -f "$M8b/refs.before"; mkdir "$M8b/refs.before"; echo found > "$SROOT/r8f-p-S3/found.txt"
 (cd "$R8" && "$P" spike "done" p S3 --verdict confirmed >/dev/null 2>"$SP/f1b.err"); rc=$?
 ok "S4-F1: spike done fails loudly when refs.before cannot be read (spike kept open)" '[ $rc -eq 2 ] && grep -q "cannot read .*refs.before" "$SP/f1b.err" && [ ! -e "$M8b/result.md" ] && grep -q "^state=open" "$M8b/spike.meta" && [ -d "$SROOT/r8f-p-S3" ]'
+ok "R-F3: nothing is copied from the worktree when refs.before cannot be read" '[ ! -e "$M8b/found.txt" ]'
 rmdir "$M8b/refs.before"; (cd "$R8" && "$P" spike abort p S3 >/dev/null 2>&1)
 # F2: git is read-only inside an exec: no branch, and no symlink planted in
 # the reflogs for the user's next git command to append through.
@@ -430,9 +459,60 @@ R10=$(newrepo f3p/r10); m10=$(stat -c %a "$SP/f3p")
 (cd "$R10" && "$P" new p --source text:p >/dev/null && "$P" spike new p S1 >/dev/null)
 M10=$R10/.opsx/plans/p/spikes/S1
 (cd "$R10" && "$P" spike exec p S1 -- chmod 000 "$SP/f3p" >/dev/null 2>"$SP/f3.err"); rc=$?
-chmod "$m10" "$SP/f3p" 2>/dev/null
-ok "S4-F3: an exec that chmods a directory above the checkout: logged, mode restored, flagged" '[ $rc -eq 0 ] && [ "$(stat -c %a "$SP/f3p")" = "$m10" ] && grep -q "^=== exec 1" "$M10/exec.log" && grep -q "^warning: modes restored after the command: .*f3p" "$M10/exec.log" && [ "$(wc -l < "$M10/execs.tsv")" -eq 1 ] && awk -F"\t" "\$6 ~ /f3p/ { f = 1 } END { exit !f }" "$M10/execs.tsv"'
+# The mode as plan.sh left it, read before the test itself puts it back.
+a10=$(stat -c %a "$SP/f3p" 2>/dev/null); chmod "$m10" "$SP/f3p" 2>/dev/null
+w10="warning: modes restored after the command: $SP/f3p"
+ok "S4-F3: an exec that chmods a directory above the checkout: logged, mode restored, flagged" '[ $rc -eq 0 ] && [ "$a10" = "$m10" ] && grep -q "^=== exec 1" "$M10/exec.log" && grep -qxF "$w10" "$M10/exec.log" && [ "$(wc -l < "$M10/execs.tsv")" -eq 1 ] && [ "$(cut -f6 "$M10/execs.tsv")" = "$w10" ] && grep -qxF "plan: warning: restored the mode of $SP/f3p (changed by the command)" "$SP/f3.err"'
+# R-F2: a mode that cannot be put back is reported as NOT restored (a chmod
+# first on plan.sh's PATH fails for that one directory; the exec uses
+# /bin/chmod itself).
+mkdir -p "$SP/shim10"; printf '%s\n' "$SP/f3p" > "$SP/shim10.deny"
+cat > "$SP/shim10/chmod" <<SH
+#!/bin/sh
+for a in "\$@"; do [ "\$a" = "\$(cat "$SP/shim10.deny")" ] && exit 1; done
+exec $(command -v chmod) "\$@"
+SH
+chmod +x "$SP/shim10/chmod"
+(cd "$R10" && PATH="$SP/shim10:$PATH" "$P" spike exec p S1 -- "$(command -v chmod)" 0700 "$SP/f3p" >/dev/null 2>"$SP/f3n.err"); rc=$?
+a10=$(stat -c %a "$SP/f3p"); chmod "$m10" "$SP/f3p"
+w10="warning: modes restored after the command: $SP/f3p (NOT restored: was $m10)"
+ok "R-F2: a mode that cannot be restored is flagged NOT restored in exec.log, execs.tsv and on stderr" '[ $rc -eq 0 ] && [ "$a10" = 700 ] && grep -qxF "$w10" "$M10/exec.log" && [ "$(sed -n 2p "$M10/execs.tsv" | cut -f6)" = "$w10" ] && grep -qF "could not be restored to $m10; fix it by hand" "$SP/f3n.err"'
 (cd "$R10" && "$P" spike abort p S1 >/dev/null 2>&1)
+# S5-F2: exact modes, not just missing owner bits: group/other write on the
+# state files, the checkout, its .git and the spikes-root parent all come
+# back, and the exec is flagged.
+R12=$(newrepo r12); m12=$(stat -c %a "$R12"); g12=$(stat -c %a "$R12/.git"); s12=$(stat -c %a "$XDG_STATE_HOME/tmux-opsx")
+(cd "$R12" && "$P" new p --source text:p >/dev/null && "$P" spike new p S1 >/dev/null)
+M12=$R12/.opsx/plans/p/spikes/S1; sm12=$(stat -c %a "$M12/spike.meta"); el12=$(stat -c %a "$M12/exec.log")
+(cd "$R12" && "$P" spike exec p S1 -- chmod 0666 "$M12/spike.meta" "$M12/exec.log" >/dev/null 2>&1); rc1=$?
+(cd "$R12" && "$P" spike exec p S1 -- chmod 0777 "$R12" >/dev/null 2>&1); rc2=$?
+(cd "$R12" && "$P" spike exec p S1 -- chmod 000 "$R12/.git" >/dev/null 2>&1); rc3=$?
+(cd "$R12" && "$P" spike exec p S1 -- chmod 000 "$XDG_STATE_HOME/tmux-opsx" >/dev/null 2>&1); rc4=$?
+(cd "$R12" && "$P" spike exec p S1 -- chmod g+s "$R12" >/dev/null 2>&1); rc5=$?
+modes12="$(stat -c %a "$M12/spike.meta" "$M12/exec.log" "$R12" "$R12/.git" "$XDG_STATE_HOME/tmux-opsx" | paste -sd ' ' -)"
+# Put back by hand (after reading them), so a broken restore fails only these checks.
+chmod "$s12" "$XDG_STATE_HOME/tmux-opsx"; chmod "$(printf %05d "$m12")" "$R12"; chmod "$g12" "$R12/.git"; chmod "$sm12" "$M12/spike.meta"; chmod "$el12" "$M12/exec.log"
+ok "S5-F2: exact modes restored: 0666 state files, 0777 checkout, 000 .git, 000 spikes-root parent, setgid checkout" '[ "$rc1$rc2$rc3$rc4$rc5" = 00000 ] && [ "$modes12" = "$sm12 $el12 $m12 $g12 $s12" ]'
+ok "S5-F2: each of those execs is flagged in execs.tsv column 6 with the path it restored" 'f6(){ sed -n "$1p" "$M12/execs.tsv" | cut -f6; }; [ "$(f6 1)" = "warning: modes restored after the command: $M12/spike.meta, $M12/exec.log" ] && [ "$(f6 2)" = "warning: modes restored after the command: $R12" ] && [ "$(f6 3)" = "warning: modes restored after the command: $R12/.git" ] && [ "$(f6 4)" = "warning: modes restored after the command: $XDG_STATE_HOME/tmux-opsx" ] && [ "$(f6 5)" = "warning: modes restored after the command: $R12" ]'
+(cd "$R12" && "$P" spike "done" p S1 --verdict inconclusive >/dev/null 2>&1); rc=$?
+ok "S5-F2: spike done after a chmod 000 of .git and of the spikes-root parent still closes the spike" '[ $rc -eq 0 ] && [ -f "$M12/result.md" ] && [ "$(grep -c "warning: modes restored" "$M12/result.md")" -eq 5 ]'
+# S5-F3: a scratch dir the command made unwritable is still removed, and the
+# exit code is the one logged; one that cannot be removed is recorded.
+(cd "$R12" && "$P" spike new p S2 >/dev/null)
+M12b=$R12/.opsx/plans/p/spikes/S2
+out=$(cd "$R12" && "$P" spike exec p S2 -- sh -c 'mkdir "$TMPDIR/a" && echo leak > "$TMPDIR/a/f" && mkdir "$TMPDIR/a/b" && chmod 000 "$TMPDIR/a/b" && chmod 555 "$TMPDIR/a" && echo "$TMPDIR"' 2>/dev/null); rc=$?
+ok "S5-F3: a scratch dir with a chmod 555/000 subdirectory is removed; plan.sh exits 0 as logged" '[ $rc -eq 0 ] && [ -n "$out" ] && [ ! -e "$out" ] && grep -qx "exit: 0" "$M12b/exec.log" && [ -z "$(cut -f6 "$M12b/execs.tsv")" ]'
+mkdir -p "$SP/tmp12" "$SP/shim12"
+cat > "$SP/shim12/rm" <<SH
+#!/bin/sh
+for a in "\$@"; do case "\$a" in "$SP/tmp12/"*) [ -d "\$a" ] && exit 1 ;; esac; done
+exec $(command -v rm) "\$@"
+SH
+chmod +x "$SP/shim12/rm"
+out=$(cd "$R12" && TMPDIR="$SP/tmp12" PATH="$SP/shim12:$PATH" "$P" spike exec p S2 -- sh -c 'echo "$TMPDIR"' 2>"$SP/f12.err"); rc=$?
+ok "S5-F3: a scratch dir that cannot be removed is flagged in exec.log, execs.tsv and on stderr; exit code unchanged" '[ $rc -eq 0 ] && [ -d "$out" ] && grep -qxF "warning: scratch dir not removed: $out" "$M12b/exec.log" && [ "$(sed -n 2p "$M12b/execs.tsv" | cut -f6)" = "warning: scratch dir not removed: $out" ] && grep -q "remove it by hand" "$SP/f12.err" && [ "$(sed -n 2p "$M12b/execs.tsv" | cut -f2)" = 0 ]'
+rm -rf "$SP/tmp12"
+(cd "$R12" && "$P" spike abort p S2 >/dev/null 2>&1)
 # R-F2 (review): a .opsx that is a symlink is not followed by the mode restore.
 R11=$(newrepo r11)
 (cd "$R11" && "$P" new p --source text:p >/dev/null && "$P" spike new p S1 >/dev/null)
@@ -572,7 +652,7 @@ ok "abort removes the spikes-root record" '[ ! -e "$wtc.repo" ]'
 mkdir -p "$SP/lone"; cp "$P" "$SP/lone/plan.sh"
 (cd "$R7" && "$SP/lone/plan.sh" new fb --source text:fb >/dev/null && "$SP/lone/plan.sh" spike new fb S1 --timeout 1 >/dev/null)
 t0=$(date +%s); (cd "$R7" && "$SP/lone/plan.sh" spike exec fb S1 -- sleep 5 >/dev/null 2>&1); rc=$?; t1=$(date +%s)
-ok "Without spike-sandbox.py: isolation partial is logged and the timeout still holds" '[ $rc -eq 124 ] && [ $((t1 - t0)) -lt 4 ] && grep -qx "filesystem: not enforced" "$R7/.opsx/plans/fb/spikes/S1/exec.log" && grep -qx "processes: not enforced" "$R7/.opsx/plans/fb/spikes/S1/exec.log" && grep -q "^isolation: partial (.*filesystem, unix sockets, processes not enforced)$" "$R7/.opsx/plans/fb/spikes/S1/exec.log"'
+ok "Without spike-sandbox.py: isolation partial is logged and the timeout still holds" '[ $rc -eq 124 ] && [ $((t1 - t0)) -lt 4 ] && grep -qx "filesystem: not enforced" "$R7/.opsx/plans/fb/spikes/S1/exec.log" && grep -qx "processes: not enforced" "$R7/.opsx/plans/fb/spikes/S1/exec.log" && grep -q "^isolation: partial (.*filesystem, sockets, processes not enforced)$" "$R7/.opsx/plans/fb/spikes/S1/exec.log"'
 (cd "$R7" && "$SP/lone/plan.sh" spike abort fb S1)
 # F7: a total cap on the files spike done copies.
 wt8=$(cd "$R7" && "$P" new c --source text:c >/dev/null && "$P" spike new c S1)
