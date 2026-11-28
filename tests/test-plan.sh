@@ -473,10 +473,10 @@ for a in "\$@"; do [ "\$a" = "\$(cat "$SP/shim10.deny")" ] && exit 1; done
 exec $(command -v chmod) "\$@"
 SH
 chmod +x "$SP/shim10/chmod"
-(cd "$R10" && PATH="$SP/shim10:$PATH" "$P" spike exec p S1 -- "$(command -v chmod)" 0700 "$SP/f3p" >/dev/null 2>"$SP/f3n.err"); rc=$?
+(cd "$R10" && PATH="$SP/shim10:$PATH" "$P" spike exec p S1 -- "$(command -v chmod)" 0500 "$SP/f3p" >/dev/null 2>"$SP/f3n.err"); rc=$?
 a10=$(stat -c %a "$SP/f3p"); chmod "$m10" "$SP/f3p"
 w10="warning: modes restored after the command: $SP/f3p (NOT restored: was $m10)"
-ok "R-F2: a mode that cannot be restored is flagged NOT restored in exec.log, execs.tsv and on stderr" '[ $rc -eq 0 ] && [ "$a10" = 700 ] && grep -qxF "$w10" "$M10/exec.log" && [ "$(sed -n 2p "$M10/execs.tsv" | cut -f6)" = "$w10" ] && grep -qF "could not be restored to $m10; fix it by hand" "$SP/f3n.err"'
+ok "R-F2: a mode that cannot be restored is flagged NOT restored in exec.log, execs.tsv and on stderr" '[ $rc -eq 0 ] && [ "$a10" = 500 ] && grep -qxF "$w10" "$M10/exec.log" && [ "$(sed -n 2p "$M10/execs.tsv" | cut -f6)" = "$w10" ] && grep -qF "could not be restored to $m10; fix it by hand" "$SP/f3n.err"'
 (cd "$R10" && "$P" spike abort p S1 >/dev/null 2>&1)
 # S5-F2: exact modes, not just missing owner bits: group/other write on the
 # state files, the checkout, its .git and the spikes-root parent all come

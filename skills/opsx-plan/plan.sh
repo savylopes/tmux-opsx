@@ -961,10 +961,16 @@ modes_record() {
       "$SD/spike.meta" "$SD/exec.log" "$SD/execs.tsv" "$SD/refs.before")
   a=$(spikes_root)
   while [ "$a" != / ] && [ -n "$a" ] && [ "$a" != . ]; do c+=("$a"); a=$(dirname -- "$a"); done
-  # Deduplicated (the chains meet at $HOME or /), sorted by depth.
+  # Deduplicated (the chains meet at $HOME or /), sorted by depth. Nothing
+  # below a symlinked component is recorded (it resolves elsewhere).
+  local links=() l under
   while IFS= read -r p; do
     [ -n "$p" ] || continue
-    if [ -e "$p" ] && [ ! -L "$p" ] && [ -O "$p" ]; then
+    under=no
+    for l in "${links[@]+"${links[@]}"}"; do case $p in "$l"/*) under=yes ;; esac; done
+    [ "$under" = no ] || continue
+    if [ -L "$p" ]; then links+=("$p"); continue; fi
+    if [ -e "$p" ] && [ -O "$p" ]; then
       m=$(file_mode "$p"); [ -n "$m" ] || continue
       MODE_PATHS+=("$p"); MODE_VALS+=("$m")
     fi
