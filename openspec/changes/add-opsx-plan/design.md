@@ -149,16 +149,34 @@ A plan can take many turns: two checkpoints, an approval per spike and many suba
   - A criterion shows `covered`, `partial`, `missing`, `accepted` or `out-of-scope`.
   - A decision shows `stands`, `weakened` or `invalidated` (or its settle state).
   - A spike shows its verdict and isolation, and links to its `result.md`. That copy is rendered as an escaped page `spikes/<id>.html` inside the published folder; `exec.log`, which holds the command output, is never published.
-- **All plan text is untrusted.** Every value is HTML-escaped, attribute values included. A note is rendered as a small Markdown subset (paragraphs, `-` lists, `` `code` ``, `**bold**`) after escaping. No link or attribute is built from plan text. The page has no script and uses system fonts and inline CSS only. It carries its own `Content-Security-Policy` meta tag (`default-src 'none'; style-src 'unsafe-inline'; img-src data:; base-uri 'none'; form-action 'none'`), and the same policy is set by the proxy. Light and dark come from `prefers-color-scheme`. The layout is a single column that reads on a phone.
+- **All plan text is untrusted.** Every value is HTML-escaped, attribute values included. A note is rendered as a small Markdown subset (paragraphs, `-` lists, `` `code` ``, `**bold**`) after escaping. No link or attribute is built from plan text. The only script on the page is the design's own (see the next point). The page carries its own `Content-Security-Policy` meta tag, and the proxy sets the same policy.
+
+- **`/explain`'s design, one source of truth** (a user requirement added later). `plan-page.py` reads the `<!-- explain-page-template -->` block of `skills/explain/SKILL.md`, which sits next to the skill in the repository and in every installed skill folder. It takes the fonts `<link>` (Red Hat Display, Text and Mono), the `<style>` and the trailing `<script>` unchanged:
+  - the `<style>` holds the light and dark tokens (`--accent`, `--warn`, `--bad`, `--ok` and their `-soft` variants), the 880 px rail and the 68 ch `.prose` column, `header.hero`, `.key`, `.tscroll` with `.pill`, `.callout`, `dl.terms`, the footer and the `data-label` margin labels;
+  - the `<script>` handles click-to-copy of a label and the reload on a changed `ETag`, polled with `HEAD`.
+
+  The template's language switch is not used, because a plan page has one article.
+  - **How plan content maps onto the elements:**
+    - the hero holds the provenance, the plan name and the goal with the ready state;
+    - key cards show the status, criteria met, open residue, budget used and spikes;
+    - pill tables show the criteria and the decision verdicts, and a pill table lists the spikes;
+    - callouts show the residue, what blocks the proposal and partial isolation;
+    - `dl.terms` lists the out-of-scope items, the not-covered items and the user's answers;
+    - the footer names the sources.
+  - The CSP is explain's `EXPLAIN_CSP` without the Mermaid file, which a plan page never loads. It allows inline scripts, `connect-src 'self'` for the reload poll, and styles and fonts from `fonts.googleapis.com` and `fonts.gstatic.com` only. `plan-page.py csp` prints it, and `plan.sh` passes that string to `expose.sh`.
+  - Escaping is what keeps inline scripts safe here. Plan text is always escaped, so a plan cannot add a script; the tests check that the page holds exactly the template's one script.
+  - Without explain's `SKILL.md`, for example after `install.sh --skip-explain`, `page` refuses and names `/explain`.
+  - **Alternative:** copy the CSS into `plan-page.py`. Rejected: the two designs would drift. A test compares the page's `<style>` with the template's and the CSP with `EXPLAIN_CSP`.
+- **Layout.** Light and dark come from the tokens. The rail and the explain media queries make the page read on a phone.
 - **Clean rebuild.** The plan's folder is written whole into a temporary sibling directory and swapped in with `mv`, and the old folder is removed. A file that the current state no longer produces (a spike that was removed, an older layout) does not survive. The index of plans is rebuilt from each published folder's own `.meta`, never from one checkout's `.opsx/plans/`, because worktrees of a project share the pages directory. A render never removes another plan's folder.
 - **When:** the skill runs `plan.sh page` after checkpoint 1, after checkpoint 2 and at the end, and after `--continue`. No other `plan.sh` command renders or publishes anything.
 - **Why:** a page built from state cannot drift from it, and escaping in one renderer is easier to check than agent-written HTML.
-- **Alternative:** a fork writes the page, as `/explain` does. Rejected: the page would be agent-written HTML carrying untrusted text, and it would cost a subagent per render.
+- **Alternative:** a fork writes the page, as `/explain` does (its design is reused, its fork is not). Rejected: the page would be agent-written HTML carrying untrusted text, and it would cost a subagent per render.
 
 ### D14. Published like `/explain`'s pages
 The pages directory is `${XDG_STATE_HOME:-~/.local/state}/tmux-opsx/plans/<project>/`, mode 700. `<project>` is computed like `expose.sh`'s default project: the main checkout's folder name.
 - This folder exists only to be published, so neither the work tree nor `.opsx/plans/` is ever exposed.
-- Each render runs `expose.sh up --dir <pages dir> --name plans --project <project> --hide '*.sha256' --csp <policy>`. The command is idempotent, so the directory is exposed once, and it restores a route the proxy lost. The page URL is `https://plans--<project>.<domain>/<plan>/` and the index is at `/`.
+- Each render runs `expose.sh up --dir <pages dir> --name plans --project <project> --hide '*.sha256' --csp <explain's policy without Mermaid>`. It mirrors `/explain`, which hides its sidecars the same way; a plan page has no `manifest.tsv` to hide. The command is idempotent, so the directory is exposed once, and it restores a route the proxy lost. The page URL is `https://plans--<project>.<domain>/<plan>/` and the index is at `/`.
 - Dotfiles (`.meta`) are never served, and the `*.sha256` ETag sidecars are hidden.
 - `expose.sh` is `$OPSX_EXPOSE_SH` when that is set (and then nothing else), else `../expose/expose.sh` next to the skill, else `expose.sh` on `PATH`, as in `explain.sh`.
 - When `expose.sh` is missing or exits 3 (no domain), the page is still written, and `page` prints its file path with `# local only`. On any other failure it prints the path and the reason.

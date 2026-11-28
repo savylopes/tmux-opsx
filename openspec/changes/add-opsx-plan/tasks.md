@@ -131,23 +131,24 @@
 
 ## 8. Own window by default, `--here`, plan page (user requirements)
 
-- [ ] 8.1 `plan.sh name <name> --source <s>`: prints the name `new` would give with `new`, or `<name> exists` for the same source; writes nothing. Verify with "Name previewed".
-- [ ] 8.2 `plan.sh window <plan> [--open [--cli c] [--model m] [--parent-model m] [--brief-only]] < brief`:
+- [x] 8.1 `plan.sh name <name> --source <s>`: prints the name `new` would give with `new`, or `<name> exists` for the same source; writes nothing. Verify with "Name previewed".
+- [x] 8.2 `plan.sh window <plan> [--open [--cli c] [--model m] [--parent-model m] [--brief-only]] < brief`:
   - exits 3, naming `--here`, without `$TMUX` (also recovered from the process chain, as `fork.sh` does) or without a `tmux` binary;
   - looks up a live window by `@opsx_plan` and `@opsx_plan_repo`, selects it and prints `reused` (`here` from inside it), and exits 1 with nothing found and no `--open`;
   - with `--open`, runs `fork.sh open --window --write --cwd <checkout>`, renames the window `plan-<plan>` and tags it.
 
   Verify on a private `tmux -L` server with a fake agent CLI: "Window opened by default", "Existing window reused", "No tmux and no here refused".
-- [ ] 8.3 `plan.sh note <plan> <key>` (stdin, sanitized; keys `summary|scope-in|scope-out|risks|G1|C<n>|<run>:<qid>|spike:<id>`, exit 2 for others) and `plan.sh evidence <plan> <run>:<qid> <path> <line> <excerpt>` (recorded in `evidence.tsv` only when `questions.sh cite` accepts it). Verify with "Evidence must cite".
-- [ ] 8.4 `skills/opsx-plan/plan-page.py` (run with `python3 -I`) and `plan.sh page <plan>`:
-  - the nine sections, every value HTML-escaped, Markdown subset for notes, no script, a CSP meta tag, light and dark, a viewport;
+- [x] 8.3 `plan.sh note <plan> <key>` (stdin, sanitized; keys `summary|scope-in|scope-out|risks|G1|C<n>|<run>:<qid>|spike:<id>`, exit 2 for others) and `plan.sh evidence <plan> <run>:<qid> <path> <line> <excerpt>` (recorded in `evidence.tsv` only when `questions.sh cite` accepts it). Verify with "Evidence must cite".
+- [x] 8.4 `skills/opsx-plan/plan-page.py` (run with `python3 -I`) and `plan.sh page <plan>`:
+  - the nine sections, every value HTML-escaped, Markdown subset for notes, a CSP meta tag, a viewport;
   - spike result pages `spikes/<id>.html`;
   - the plan's folder rebuilt in a temp dir and swapped in, and the index rebuilt from each folder's `.meta`;
   - `expose.sh up --dir <pages dir> --name plans --project <project> --hide '*.sha256' --csp <policy>` and the URL as the last line, or `# local only` and the file path.
 
   Verify with "Page sections in order", "Page has every item", "Hostile text escaped", "No stale files", "Published through expose", "Local only without expose" and "Here works without tmux".
-- [ ] 8.5 SKILL.md: usage with `--here` (and the internal `--name`), "Runs in its own window" with the window steps, the second-call and `--continue` rules, `--here` without tmux and the refusal, `plan.sh note`/`evidence`/`page` at both checkpoints and the end, and the page URL in the report. Update the README section and table, the `install.sh` file list (`plan-page.py`) and the header comment. Verify with "Window documented", "Second call documented", "Page regeneration documented", "Report documented" and "Install".
-- [ ] 8.6 Run `bash tests/test-plan.sh`, `bash tests/test-fork.sh`, `bash tests/test-explain.sh`, `shellcheck skills/opsx-plan/*.sh` and `openspec validate add-opsx-plan --strict`.
+- [x] 8.7 `/explain`'s design (user requirement): `plan-page.py` reads the fonts link, `<style>` and reload script from the `<!-- explain-page-template -->` block of `skills/explain/SKILL.md`. Plan content maps onto hero, key cards, pill tables, callouts, `dl.terms` and the footer, with `data-label` labels. The index uses the same design. The CSP is `EXPLAIN_CSP` without Mermaid (`plan-page.py csp`). Without the template, `page` refuses and names `/explain`. Verify with "Same design as explain", "Hostile text escaped" and "Page without /explain's template".
+- [x] 8.5 SKILL.md: usage with `--here` (and the internal `--name`), "Runs in its own window" with the window steps, the second-call and `--continue` rules, `--here` without tmux and the refusal, `plan.sh note`/`evidence`/`page` at both checkpoints and the end, and the page URL in the report. Update the README section and table, the `install.sh` file list (`plan-page.py`) and the header comment. Verify with "Window documented", "Second call documented", "Page regeneration documented", "Report documented" and "Install".
+- [x] 8.6 Run `bash tests/test-plan.sh`, `bash tests/test-fork.sh`, `bash tests/test-explain.sh`, `shellcheck skills/opsx-plan/*.sh` and `openspec validate add-opsx-plan --strict`.
 
 ## Workflow follow-up
 

@@ -561,11 +561,25 @@ The page SHALL take its prose from plan files. `plan.sh note <plan> <key>` SHALL
 - **THEN** the first is recorded in `evidence.tsv`, the second exits non-zero and is not recorded
 
 ### Requirement: Plan page escapes plan text
-Every piece of plan text on the page SHALL be HTML-escaped, in text and in attributes alike. No link or attribute SHALL be built from plan text. The page SHALL have no script and no external resource. It SHALL carry a `Content-Security-Policy` meta tag with `default-src 'none'`, support light and dark mode through `prefers-color-scheme`, and set a viewport for phones. It SHALL never show exec output or the environment.
+Every piece of plan text on the page SHALL be HTML-escaped, in text and in attributes alike. No link or attribute SHALL be built from plan text. The only script SHALL be the design's own, and the only external resource its fonts stylesheet. The page SHALL carry a `Content-Security-Policy` meta tag, which is `/explain`'s policy without the Mermaid file. It SHALL never show exec output or the environment.
 
 #### Scenario: Hostile text escaped
 - **WHEN** a criterion, a note, a question and an accept reason hold `<script>`, `"><img src=x onerror=…>` and `</textarea>`
-- **THEN** the page has no `<script`, `<img` or `onerror=` outside escaped text, and shows the text as `&lt;script&gt;`
+- **THEN** the page holds one `<script` (the design's own), no `<script>alert`, no `<img` or `<textarea`, and shows the text as `&lt;script&gt;`
+
+### Requirement: Plan page uses explain's design
+The plan page and the index of plans SHALL use `/explain`'s page design from one source of truth: the `<!-- explain-page-template -->` block of `skills/explain/SKILL.md`. The page SHALL take its fonts `<link>`, its `<style>` and its trailing reload script unchanged. Without that template, `plan.sh page` SHALL refuse and name `/explain`.
+
+#### Scenario: Page without explain's template
+- **WHEN** `plan.sh page p` runs from a copy of the skill that has no `../explain/SKILL.md`
+- **THEN** it exits non-zero and its message names `/explain`
+
+### Requirement: Plan page built from explain's elements
+The page SHALL be built from the template's elements: `header.hero`, `.key` cards, `.tscroll` tables with `.pill` states, `.callout` variants, `dl.terms`, a footer naming the sources, and `data-label` labels.
+
+#### Scenario: Same design as explain
+- **WHEN** `plan.sh page p` renders a plan
+- **THEN** the page's `<style>` block equals the template's, it has the template's fonts link and `location.reload()` script, and its `Content-Security-Policy` equals `EXPLAIN_CSP` of `skills/explain/explain.sh` without the Mermaid URL
 
 ### Requirement: Plan page rebuilt clean
 Each render SHALL rebuild the plan's published folder whole: it SHALL be written into a temporary directory and swapped in, so no file from an earlier render that the current state does not produce is left. The index of plans SHALL be rebuilt from each published folder's `.meta`. A render SHALL NOT remove another plan's folder.
@@ -579,7 +593,7 @@ The pages directory SHALL be `${XDG_STATE_HOME:-~/.local/state}/tmux-opsx/plans/
 
 #### Scenario: Published through expose
 - **WHEN** `plan.sh page p` runs with `OPSX_EXPOSE_SH` set to a stub that logs its arguments and prints `https://plans--shop.example.test`
-- **THEN** the stub got `up --dir <pages dir> --name plans --project <project> --hide *.sha256 --csp <policy>` with `default-src 'none'`, and the last line is `https://plans--shop.example.test/p/`
+- **THEN** the stub got `up --dir <pages dir> --name plans --project <project> --hide *.sha256 --csp <policy>` with a policy starting `default-src 'none';`, and the last line is `https://plans--shop.example.test/p/`
 
 ### Requirement: Plan page local only
 When `expose.sh` is missing or exits 3, `plan.sh page` SHALL still write the page and exit 0. It SHALL print a `# local only` note and the page's file path as its last line.
