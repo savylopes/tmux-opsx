@@ -79,7 +79,7 @@
 - [x] 5.1 Add the `plan` row (kinds `open`, `decision`) to the coverage mode table in `skills/opsx-questions/reference.md`, and name `/opsx-plan` in its opening line as a user of the reference. Verify with "Plan row in the reference", and confirm that `tests/test-questions.sh` still passes. (Qualified: 2 checks fail, "coverage mode kinds agree ... (review F2)" and "spec: coverage writes nothing outside .opsx/questions/ ... (review F4)". They read files under the archived `openspec/changes/add-opsx-questions/` and fail the same way on `main`, so this change did not cause them. Every other check passes.)
 - [x] 5.2 Write `skills/opsx-plan/SKILL.md` (frontmatter `name: opsx-plan`, a description with triggers, `trigger: /opsx-plan`):
   - usage and defaults, and the helper lookup for `plan.sh`, `questions.sh` and `opsx-task.sh` across the six skill roots;
-  - the inline rule;
+  - the window rule (since section 8: its own window by default, `--here` inline);
   - the steps in spec order:
     - framing with criteria (`G1`, `C<n>`, `[derived criterion]`) and the naming via `opsx-task.sh find`/`name`;
     - the `plan` coverage check, charged with `plan.sh charge`, and later runs created with coverage counts 0;
@@ -94,7 +94,7 @@
     - `--continue`;
   - the write rule.
 
-  Verify with the SKILL.md checks in `tests/test-plan.sh`: "Usage and defaults documented", "No window is created", "Steps in order", "Framing documented", "Nothing runs before confirmation", "Engine reuse documented", "Follow-up rule documented", "Stop conditions documented", "Derived criteria documented", "Conformance documented", "Gate documented", "Residue documented", "Approval documented", "Content documented", "Write rule documented" and "Report documented".
+  Verify with the SKILL.md checks in `tests/test-plan.sh`: "Usage and defaults documented", "No window is created" (since section 8: "Window documented"), "Steps in order", "Framing documented", "Nothing runs before confirmation", "Engine reuse documented", "Follow-up rule documented", "Stop conditions documented", "Derived criteria documented", "Conformance documented", "Gate documented", "Residue documented", "Approval documented", "Content documented", "Write rule documented" and "Report documented".
 
 ## 6. Install, uninstall, docs
 
@@ -128,6 +128,26 @@
 - [x] 7.6 README "Gaps", design D5 and the spec delta describe what is enforced and what is not.
 - [x] 7.7 Security and review round 3: below Landlock ABI 3 the filesystem is logged `partial (landlock ABI <n> lacks truncate)` (an `O_TRUNC` open truncates there; seccomp still denies `truncate(2)` as hardening); the hook command `test "$(bash <guard>)" = allow || exit 2` (an emptied or cut-short guard blocks); of `/dev` only `null`, `zero`, `full`, `random`, `urandom` and the output capture file can be opened (no host ptys; `> /dev/stdout` works); modes of the spike's state files restored after each exec, an exec that cannot be logged refused or failed loudly; xattr changes fail; 1 GiB per file; `plan.sh spike probe` shown at the approval; `enforced:` lines in a stable order. Verify with the "security round 3" cases in `tests/test-plan.sh`.
 - [x] 7.8 Security and review round 5: sockets by allowlist (`socket()` only for `AF_INET`/`AF_INET6`, `socketpair()` only for `AF_UNIX` `SOCK_STREAM`; logged `sockets: inet only`), so `AF_VSOCK` cannot reach host vsock services; `spike exec` records and restores the exact modes of the state files, the checkout chain, the checkout's `.git`, the directories above the checkout and the spikes root and its parents (`NOT restored` when it cannot); the scratch dir removed before the log is written, a leftover flagged, the exit code unchanged by the cleanup; `spike done` reads `refs.before` before copying; `spike new` lists the refs before creating anything. Verify with the S5-F1..F3, S4-F3 and R-F2/R-F3 cases in `tests/test-plan.sh`.
+
+## 8. Own window by default, `--here`, plan page (user requirements)
+
+- [ ] 8.1 `plan.sh name <name> --source <s>`: prints the name `new` would give with `new`, or `<name> exists` for the same source; writes nothing. Verify with "Name previewed".
+- [ ] 8.2 `plan.sh window <plan> [--open [--cli c] [--model m] [--parent-model m] [--brief-only]] < brief`:
+  - exits 3, naming `--here`, without `$TMUX` (also recovered from the process chain, as `fork.sh` does) or without a `tmux` binary;
+  - looks up a live window by `@opsx_plan` and `@opsx_plan_repo`, selects it and prints `reused` (`here` from inside it), and exits 1 with nothing found and no `--open`;
+  - with `--open`, runs `fork.sh open --window --write --cwd <checkout>`, renames the window `plan-<plan>` and tags it.
+
+  Verify on a private `tmux -L` server with a fake agent CLI: "Window opened by default", "Existing window reused", "No tmux and no here refused".
+- [ ] 8.3 `plan.sh note <plan> <key>` (stdin, sanitized; keys `summary|scope-in|scope-out|risks|G1|C<n>|<run>:<qid>|spike:<id>`, exit 2 for others) and `plan.sh evidence <plan> <run>:<qid> <path> <line> <excerpt>` (recorded in `evidence.tsv` only when `questions.sh cite` accepts it). Verify with "Evidence must cite".
+- [ ] 8.4 `skills/opsx-plan/plan-page.py` (run with `python3 -I`) and `plan.sh page <plan>`:
+  - the nine sections, every value HTML-escaped, Markdown subset for notes, no script, a CSP meta tag, light and dark, a viewport;
+  - spike result pages `spikes/<id>.html`;
+  - the plan's folder rebuilt in a temp dir and swapped in, and the index rebuilt from each folder's `.meta`;
+  - `expose.sh up --dir <pages dir> --name plans --project <project> --hide '*.sha256' --csp <policy>` and the URL as the last line, or `# local only` and the file path.
+
+  Verify with "Page sections in order", "Page has every item", "Hostile text escaped", "No stale files", "Published through expose", "Local only without expose" and "Here works without tmux".
+- [ ] 8.5 SKILL.md: usage with `--here` (and the internal `--name`), "Runs in its own window" with the window steps, the second-call and `--continue` rules, `--here` without tmux and the refusal, `plan.sh note`/`evidence`/`page` at both checkpoints and the end, and the page URL in the report. Update the README section and table, the `install.sh` file list (`plan-page.py`) and the header comment. Verify with "Window documented", "Second call documented", "Page regeneration documented", "Report documented" and "Install".
+- [ ] 8.6 Run `bash tests/test-plan.sh`, `bash tests/test-fork.sh`, `bash tests/test-explain.sh`, `shellcheck skills/opsx-plan/*.sh` and `openspec validate add-opsx-plan --strict`.
 
 ## Workflow follow-up
 

@@ -1,18 +1,60 @@
 ## ADDED Requirements
 
 ### Requirement: Plan skill entry point
-The repo SHALL ship `skills/opsx-plan/SKILL.md` with the trigger `/opsx-plan [input] [--budget N] [--rounds N] [--max-spikes N] [--continue]`. `--budget` SHALL default to 40, `--rounds` to 2 and `--max-spikes` to 3. The SKILL.md SHALL locate `plan.sh`, `questions.sh` and `opsx-task.sh` in the installed skill folders of all five CLIs.
+The repo SHALL ship `skills/opsx-plan/SKILL.md` with the trigger `/opsx-plan [input] [--budget N] [--rounds N] [--max-spikes N] [--continue] [--here]`. `--budget` SHALL default to 40, `--rounds` to 2 and `--max-spikes` to 3. The SKILL.md SHALL locate `plan.sh`, `questions.sh`, `opsx-task.sh` and `fork.sh` in the installed skill folders of all five CLIs.
 
 #### Scenario: Usage and defaults documented
 - **WHEN** `skills/opsx-plan/SKILL.md` is read
-- **THEN** its frontmatter has `name: opsx-plan` and `trigger: /opsx-plan`, and its usage names `--budget` (default 40), `--rounds` (default 2), `--max-spikes` (default 3) and `--continue`
+- **THEN** its frontmatter has `name: opsx-plan` and `trigger: /opsx-plan`, and its usage names `--budget` (default 40), `--rounds` (default 2), `--max-spikes` (default 3), `--continue` and `--here`
 
-### Requirement: Plan runs inline
-The plan SHALL run in the session that invokes it, with no new tmux window or session, so that the conversation that came before (for example `/opsx:explore` in an `/opsx-task` session) is its context. Subagents SHALL see that conversation only through briefs.
+### Requirement: Plan runs in its own window
+By default the skill SHALL run the plan in its own tmux window. It SHALL open the window with `plan.sh window <plan> --open`, which goes through `fork.sh open --window --write`. On Claude Code and OpenCode the window's agent SHALL start as a native fork of the calling conversation; on the other CLIs it SHALL start from a summary brief. The brief SHALL tell that agent to run the plan now with `--here --name <plan>`. Subagents SHALL see the conversation only through briefs.
 
-#### Scenario: No window is created
+#### Scenario: Window documented
 - **WHEN** `skills/opsx-plan/SKILL.md` is read
-- **THEN** it says the plan runs inline in the current session, and it does not call `opsx-window.sh` or `opsx-task.sh start`
+- **THEN** it says the plan runs in its own window by default, opens it with `plan.sh window <plan> --open` through `fork.sh open --window --write`, and the brief names `--here`
+
+### Requirement: Plan window tagged and named
+`plan.sh window <plan> --open` SHALL read the brief on stdin and open the window through `fork.sh open --window --write`. It SHALL name the window `plan-<plan>` and tag it `@opsx_plan=<plan>` and `@opsx_plan_repo=<checkout>`, and SHALL NOT set `@opsx_change`. It SHALL print `window <id> plan <plan> opened`.
+
+#### Scenario: Window opened by default
+- **WHEN** `plan.sh window p --open` runs with a brief in a pane of a tmux server, with no plan window for `p`
+- **THEN** a new window `plan-p` exists, tagged `@opsx_plan=p` and with the checkout as `@opsx_plan_repo`, and the output has `window <id> plan p opened`
+
+### Requirement: Plan window reused
+`plan.sh window <plan>` SHALL look up a live window by its two tags, never by its name. When it finds one, it SHALL select that window and print `window <id> plan <plan> reused`, and SHALL open no other window, with or without `--open`. Inside that window it SHALL print `window <id> plan <plan> here`. With no such window and no `--open` it SHALL exit 1.
+
+#### Scenario: Existing window reused
+- **WHEN** `plan.sh window p --open` runs again while window `plan-p` is live
+- **THEN** it prints `window <id> plan p reused` with the same window id, and the server has no second `plan-p` window
+
+### Requirement: Plan window on a second call
+A second `/opsx-plan` for the same plan, and `--continue`, SHALL return to the live window. `--continue` SHALL open a new window when the old one is gone. The skill SHALL never type into a pane: with `--continue` and a live window it SHALL print the command to type there.
+
+#### Scenario: Second call documented
+- **WHEN** `skills/opsx-plan/SKILL.md` is read
+- **THEN** it says a second `/opsx-plan` and `--continue` select the live window, `--continue` opens one when it is gone, and nothing is typed into a pane
+
+### Requirement: Plan runs here on request
+With `--here` the skill SHALL run the plan in the current conversation. It SHALL call neither `plan.sh window` nor `fork.sh` on that path. No `plan.sh` command other than `window` SHALL run tmux, so the plan works outside tmux.
+
+#### Scenario: Here works without tmux
+- **WHEN** `plan.sh new`, `criterion add`, `note` and `page` run with `TMUX` unset and a `PATH` on which `tmux` only logs its calls
+- **THEN** each command exits 0, and the log of `tmux` calls is empty
+
+### Requirement: No tmux without here refused
+Outside tmux (no `$TMUX`, or no `tmux` binary), `plan.sh window` SHALL exit 3 with a message that names `--here`, and SHALL open nothing. The skill SHALL then stop and tell the user to pass `--here`. It SHALL NOT fall back to `--here` on its own.
+
+#### Scenario: No tmux and no here refused
+- **WHEN** `plan.sh window p --open` runs with `TMUX` unset and no `tmux` on `PATH`
+- **THEN** it exits 3 and its message names `--here`
+
+### Requirement: Plan name preview
+`plan.sh name <name> --source <source>` SHALL print, without writing anything, the name `plan.sh new` would give, followed by `new`. When a plan with that source already holds the name, it SHALL print the name followed by `exists`. The skill SHALL fix the plan name this way before it opens the window. When the plan exists, its window is gone and `--continue` was not given, the skill SHALL stop and name `--continue`.
+
+#### Scenario: Name previewed
+- **WHEN** plan `med-43` exists for source `ticket:MED-43`, and `plan.sh name med-43` runs with `--source ticket:MED-43` and then with `--source text:other`
+- **THEN** it prints `med-43 exists`, then `med-43-2 new`, and creates nothing
 
 ### Requirement: Plan pipeline order
 The skill SHALL run these steps in order: framing, coverage check, checkpoint 1, research, derived rounds, conformance check, checkpoint 2, and finally the plan file with the ready gate.
@@ -492,8 +534,69 @@ The skill SHALL fill the plan file:
 - **WHEN** `plan.sh continue nope --budget 20` runs
 - **THEN** it exits non-zero
 
+### Requirement: Plan page rendered
+`plan.sh page <plan>` SHALL render one self-contained HTML page from the plan's files. It SHALL hold these nine sections in this order, each present even when empty: goal and scope, acceptance criteria, open questions, decisions, spikes, found out of scope, the residue asked of the user, not covered, and the budget used.
+
+#### Scenario: Page sections in order
+- **WHEN** `plan.sh page p` runs on a plan that has only a goal
+- **THEN** the page holds the nine section headings in that order
+
+### Requirement: Plan page section content
+The page SHALL show:
+- each criterion as `covered`, `partial`, `missing`, `accepted` or `out-of-scope`;
+- each open question with its state, answer and cited evidence;
+- each decision with its verdict and evidence;
+- each spike with its verdict, isolation and a link to its result;
+- the residue with the user's answers.
+
+#### Scenario: Page has every item
+- **WHEN** `plan.sh page p` runs on a plan with a criterion, a linked run, a note, cited evidence and a closed spike
+- **THEN** the page holds the criterion's status, the run's question with its state, the note, the evidence and a link to the spike's result page inside the published folder
+
+### Requirement: Plan page notes and evidence
+The page SHALL take its prose from plan files. `plan.sh note <plan> <key>` SHALL save the text on stdin (sanitized like `answer`) as `notes/<key>.md`. The keys are `summary`, `scope-in`, `scope-out`, `risks`, a criterion id, `<run>:<qid>` and `spike:<id>`; any other key SHALL exit 2. `plan.sh evidence <plan> <run>:<qid> <path> <line> <excerpt>` SHALL record the evidence only when `questions.sh cite` accepts it, and SHALL exit non-zero otherwise.
+
+#### Scenario: Evidence must cite
+- **WHEN** `plan.sh evidence` runs once with an excerpt that is in the file and once with one that is not
+- **THEN** the first is recorded in `evidence.tsv`, the second exits non-zero and is not recorded
+
+### Requirement: Plan page escapes plan text
+Every piece of plan text on the page SHALL be HTML-escaped, in text and in attributes alike. No link or attribute SHALL be built from plan text. The page SHALL have no script and no external resource. It SHALL carry a `Content-Security-Policy` meta tag with `default-src 'none'`, support light and dark mode through `prefers-color-scheme`, and set a viewport for phones. It SHALL never show exec output or the environment.
+
+#### Scenario: Hostile text escaped
+- **WHEN** a criterion, a note, a question and an accept reason hold `<script>`, `"><img src=x onerror=…>` and `</textarea>`
+- **THEN** the page has no `<script`, `<img` or `onerror=` outside escaped text, and shows the text as `&lt;script&gt;`
+
+### Requirement: Plan page rebuilt clean
+Each render SHALL rebuild the plan's published folder whole: it SHALL be written into a temporary directory and swapped in, so no file from an earlier render that the current state does not produce is left. The index of plans SHALL be rebuilt from each published folder's `.meta`. A render SHALL NOT remove another plan's folder.
+
+#### Scenario: No stale files
+- **WHEN** a stray file is put in the plan's published folder and `plan.sh page p` runs again
+- **THEN** the stray file is gone, no temporary directory is left, another plan's folder is kept, and the index lists both plans
+
+### Requirement: Plan page published through expose
+The pages directory SHALL be `${XDG_STATE_HOME:-~/.local/state}/tmux-opsx/plans/<project>/`, a folder made only for publishing. `plan.sh page` SHALL run `expose.sh up --dir <pages dir> --name plans --project <project> --hide '*.sha256' --csp <policy>` with a strict policy. It SHALL print the page URL `<base>/<plan>/` as its last line. `expose.sh` SHALL be `$OPSX_EXPOSE_SH` when that is set, else the one next to the skill, else the one on `PATH`.
+
+#### Scenario: Published through expose
+- **WHEN** `plan.sh page p` runs with `OPSX_EXPOSE_SH` set to a stub that logs its arguments and prints `https://plans--shop.example.test`
+- **THEN** the stub got `up --dir <pages dir> --name plans --project <project> --hide *.sha256 --csp <policy>` with `default-src 'none'`, and the last line is `https://plans--shop.example.test/p/`
+
+### Requirement: Plan page local only
+When `expose.sh` is missing or exits 3, `plan.sh page` SHALL still write the page and exit 0. It SHALL print a `# local only` note and the page's file path as its last line.
+
+#### Scenario: Local only without expose
+- **WHEN** `plan.sh page p` runs with `OPSX_EXPOSE_SH` pointing to a missing file
+- **THEN** it exits 0, prints `# local only`, and its last line is the path of the page, which exists
+
+### Requirement: Plan page regenerated
+The skill SHALL run `plan.sh page` after checkpoint 1, after checkpoint 2, at the end and after `--continue`, and SHALL show the URL it prints. No other `plan.sh` command SHALL render or publish a page. Notes SHALL never hold secrets.
+
+#### Scenario: Page regeneration documented
+- **WHEN** `skills/opsx-plan/SKILL.md` is read
+- **THEN** it runs `plan.sh page` at both checkpoints and at the end, and says notes never hold secrets
+
 ### Requirement: Plan writes only its own files
-Until the user commands otherwise, the plan SHALL write nothing outside `.opsx/plans/`, `.opsx/questions/`, the spike worktrees, and the one `.gitignore` line each for `.opsx/plans/` and `.opsx/questions/`. It SHALL NOT edit specs, design.md, proposal.md, tickets or memory, and SHALL NOT create an OpenSpec change.
+Until the user commands otherwise, the plan SHALL write nothing outside `.opsx/plans/`, `.opsx/questions/`, the spike worktrees, the plan pages directory, the plan window's `/fork` state, and the one `.gitignore` line each for `.opsx/plans/` and `.opsx/questions/`. It SHALL NOT edit specs, design.md, proposal.md, tickets or memory, and SHALL NOT create an OpenSpec change.
 
 #### Scenario: Write rule documented
 - **WHEN** `skills/opsx-plan/SKILL.md` is read
@@ -505,14 +608,15 @@ At the end the skill SHALL report:
 - the spikes run and skipped;
 - the conformance matrix and the `plan.sh ready` result;
 - every not-covered item with its reason and the `--continue` command;
+- the plan page URL (or its file path when local only);
 - the propose command, when ready.
 
 #### Scenario: Report documented
 - **WHEN** `skills/opsx-plan/SKILL.md` is read
-- **THEN** its report step names the plan path, the budget line, the spikes, the conformance matrix, the not-covered items with `--continue`, and the propose command
+- **THEN** its report step names the plan path, the budget line, the spikes, the conformance matrix, the not-covered items with `--continue`, the plan page and the propose command
 
 ### Requirement: Plan installation
-`install.sh` SHALL install `skills/opsx-plan/` (`SKILL.md`, executable `plan.sh` and `spike-guard.sh`) into the six skill folders the question skills use, unless `--skip-plan` is given. With `--skip-plan` it SHALL install neither the skill nor `ops-spike`.
+`install.sh` SHALL install `skills/opsx-plan/` (`SKILL.md`, `plan-page.py`, executable `plan.sh` and `spike-guard.sh`) into the six skill folders the question skills use, unless `--skip-plan` is given. With `--skip-plan` it SHALL install neither the skill nor `ops-spike`.
 
 #### Scenario: Install
 - **WHEN** `./install.sh` runs in a scratch HOME
@@ -523,7 +627,7 @@ At the end the skill SHALL report:
 - **THEN** no `opsx-plan` folder and no `ops-spike` agent file is installed
 
 ### Requirement: Plan uninstall
-Uninstall SHALL remove the `opsx-plan` folders and every `ops-spike` agent file. It SHALL keep a project's `.opsx/plans/` and the spikes state directory.
+Uninstall SHALL remove the `opsx-plan` folders and every `ops-spike` agent file. It SHALL keep a project's `.opsx/plans/`, the spikes state directory and the plan pages directory.
 
 #### Scenario: Uninstall
 - **WHEN** `./install.sh` and then `./install.sh --uninstall` run in a scratch HOME

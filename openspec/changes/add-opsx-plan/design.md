@@ -15,11 +15,16 @@ See proposal.md for the motivation. The pieces this change builds on:
   - `install_cursor_agent`, `install_opencode_agent`, `install_codex_agent` and `install_gemini_readonly_agent`;
   - `questions_skill_roots`, the six skill roots.
 - `skills/opsx-pr/monitor-guard.sh`, which works as an allow-list `PreToolUse` guard for one Bash command shape.
+- `skills/fork/fork.sh`:
+  - `open --window --write` opens a writable child agent in a new tmux window, as a native fork of the conversation on Claude Code and OpenCode and from a summary brief elsewhere;
+  - `native` says which of the two `open` will do.
+- `skills/explain/explain.sh`, which publishes a per-project pages directory with `skills/expose/expose.sh up --dir <dir> --name explain --hide … --csp …`, and prints the file path with a `# local only` note when `/expose` is not configured.
 
 ## Goals / Non-Goals
 
 **Goals**
-- One inline pass that leaves a plan file `/opsx:propose` can start from.
+- One pass that leaves a plan file `/opsx:propose` can start from. It runs in its own tmux window by default, or inline with `--here`.
+- A plan page that explains the plan and its decisions, regenerated from the plan's state and published through `/expose`.
 - A hard, inspectable subagent budget, enforced by `plan.sh fits` before every run and spike.
 - Spikes that cannot write outside their worktree or run arbitrary shell on Claude Code.
 
@@ -110,7 +115,59 @@ The user's requirement is that the plan matches the task, stays in scope and mee
 - **Out of scope resolves a criterion** (review F2). Checkpoint 2 offers `out of scope` for a partial or missing criterion. `plan.sh scope <plan> <crit> out <reason>` therefore resolves it at the gate like `accept`. `conformance` appends ` [out of scope: <reason>]` to its line, and the last scope record wins, so `in` puts it back. `G1` cannot be scoped out.
 - **The goal is checked, not covered** (review F5). `G1` only has to exist and need not have a cover record. This keeps "Accepted criterion passes". An `invalidated` attack on `G1`, with no `covered` record after it, blocks `ready`, because the goal must be satisfied. It is resolved by `accept` or by new research that covers it. `weakened` on `G1` is advisory.
 
+### D11. The plan runs in its own window by default, through `/fork`
+A plan can take many turns: two checkpoints, an approval per spike and many subagent results. The user asked for it to run in its own tmux window by default, with an opt-in to run in the current conversation.
+- **The window is a writable fork.** `plan.sh window <plan> --open < brief` calls `fork.sh open --window --write`:
+  - on Claude Code and OpenCode it starts a native fork of the conversation, so the exploration that came before is the plan's context;
+  - on Cursor CLI, Codex CLI and Gemini CLI it starts from a summary brief, exactly as `/fork` does.
+
+  The fork must be writable, because the plan writes `.opsx/plans/` and runs `questions.sh` and `plan.sh`.
+  - **Alternative:** `opsx-window.sh` or `opsx-task.sh start`. Rejected: neither can fork a conversation, so the context would be lost.
+  - **Alternative:** extend `fork.sh` with a window-name option. Rejected: `plan.sh` renames the window after `open` returns (`fork.sh` already turns automatic renaming off), so `fork.sh` and its tests stay unchanged.
+- **Lookup by tag, never by name.**
+  - The window is named `plan-<name>`. It is tagged `@opsx_plan=<name>` and `@opsx_plan_repo=<checkout>`, like `/opsx-task`'s `@opsx_task` and `@opsx_task_repo`. It never carries `@opsx_change`, so `/opsx-run`'s lookups do not see it.
+  - `plan.sh window <plan>` looks for a live window with both tags on the tmux server. When it finds one, it selects that window (switching the client when the window is in another session) and prints `window <id> plan <name> reused`.
+  - Called from inside the plan's own window, it prints `… here`: the agent is already the plan window and goes on with `--here`.
+  - With no such window and no `--open`, it exits 1. A `--continue` while the window is live only selects the window, and the skill prints the command to type there: nothing is ever typed into a pane.
+- **The name is fixed before the window opens.** `plan.sh name <name> --source <source>` prints the name `plan.sh new` would give, followed by `new`, or by `exists` when a plan with that source already has it. It changes nothing.
+  - The parent opens the window for that name.
+  - The brief tells the window's agent to run `/opsx-plan … --here --name <name>`, and to run it now: a native fork inherits the `/opsx-plan` turn without `--here`, and without that line it would open a window of its own.
+  - When the plan already exists for the source, its window is gone and `--continue` was not given, the skill stops and names `--continue`, as `plan.sh new` does.
+- **Why:** the window keeps the calling session free and gives the plan a place the user can return to; `/fork` already does the context hand-over for all five CLIs.
+
+### D12. `--here` needs no tmux
+`--here` is the opt-in to run the plan in the current conversation, which is the inline behaviour described above. On that path the skill never calls `plan.sh window` or `fork.sh`, and no `plan.sh` command other than `window` runs tmux, so the plan works outside tmux.
+- Without `--here`, the skill first runs `plan.sh window`. Outside tmux (no `$TMUX` or no `tmux` binary), that command exits 3 with a message telling the user to pass `--here`. The skill stops there: it never falls back to `--here` on its own.
+- `plan.sh window` checks for tmux itself before it calls `fork.sh`, so the message and the exit code are its own.
+
+### D13. The plan page is rendered from the plan's files
+`plan.sh page <plan>` collects the state (the `conformance` lines, `budget`, the linked runs' `questions.tsv` and `questions.sh status`, `spike.meta`, `execs.tsv` and `result.md` of each spike, `scope.tsv`, `uncovered.tsv`, the accept reasons and the user answers) and hands it to `plan-page.py`. `plan-page.py` is a Python renderer next to `plan.sh`, run with `python3 -I`, which writes one self-contained HTML page.
+- **Narrative lives in plan files.** `questions.sh` records verdicts and counts, not the answer text or the evidence. So the agent writes:
+  - prose with `plan.sh note <plan> <key>` (text on stdin), saved as `notes/<key>.md`. The keys are `summary`, `scope-in`, `scope-out`, `risks`, a criterion id, `<run>:<qid>` for a question or decision, and `spike:<id>`.
+  - evidence with `plan.sh evidence <plan> <run>:<qid> <path> <line> <excerpt>`, stored in `evidence.tsv` only after `questions.sh cite` accepts it.
+- **Every section, always.** The page has these sections in this order: the goal and scope, the acceptance criteria, the open questions, the decisions, the spikes, the found-out-of-scope items, the residue asked of the user (with the user's answers), the not-covered items and the budget. An empty section says so.
+  - A criterion shows `covered`, `partial`, `missing`, `accepted` or `out-of-scope`.
+  - A decision shows `stands`, `weakened` or `invalidated` (or its settle state).
+  - A spike shows its verdict and isolation, and links to its `result.md`. That copy is rendered as an escaped page `spikes/<id>.html` inside the published folder; `exec.log`, which holds the command output, is never published.
+- **All plan text is untrusted.** Every value is HTML-escaped, attribute values included. A note is rendered as a small Markdown subset (paragraphs, `-` lists, `` `code` ``, `**bold**`) after escaping. No link or attribute is built from plan text. The page has no script and uses system fonts and inline CSS only. It carries its own `Content-Security-Policy` meta tag (`default-src 'none'; style-src 'unsafe-inline'; img-src data:; base-uri 'none'; form-action 'none'`), and the same policy is set by the proxy. Light and dark come from `prefers-color-scheme`. The layout is a single column that reads on a phone.
+- **Clean rebuild.** The plan's folder is written whole into a temporary sibling directory and swapped in with `mv`, and the old folder is removed. A file that the current state no longer produces (a spike that was removed, an older layout) does not survive. The index of plans is rebuilt from each published folder's own `.meta`, never from one checkout's `.opsx/plans/`, because worktrees of a project share the pages directory. A render never removes another plan's folder.
+- **When:** the skill runs `plan.sh page` after checkpoint 1, after checkpoint 2 and at the end, and after `--continue`. No other `plan.sh` command renders or publishes anything.
+- **Why:** a page built from state cannot drift from it, and escaping in one renderer is easier to check than agent-written HTML.
+- **Alternative:** a fork writes the page, as `/explain` does. Rejected: the page would be agent-written HTML carrying untrusted text, and it would cost a subagent per render.
+
+### D14. Published like `/explain`'s pages
+The pages directory is `${XDG_STATE_HOME:-~/.local/state}/tmux-opsx/plans/<project>/`, mode 700. `<project>` is computed like `expose.sh`'s default project: the main checkout's folder name.
+- This folder exists only to be published, so neither the work tree nor `.opsx/plans/` is ever exposed.
+- Each render runs `expose.sh up --dir <pages dir> --name plans --project <project> --hide '*.sha256' --csp <policy>`. The command is idempotent, so the directory is exposed once, and it restores a route the proxy lost. The page URL is `https://plans--<project>.<domain>/<plan>/` and the index is at `/`.
+- Dotfiles (`.meta`) are never served, and the `*.sha256` ETag sidecars are hidden.
+- `expose.sh` is `$OPSX_EXPOSE_SH` when that is set (and then nothing else), else `../expose/expose.sh` next to the skill, else `expose.sh` on `PATH`, as in `explain.sh`.
+- When `expose.sh` is missing or exits 3 (no domain), the page is still written, and `page` prints its file path with `# local only`. On any other failure it prints the path and the reason.
+- The page never holds a secret it was not given. It shows only plan state and notes, never the environment or exec output, and the skill's note rules forbid secrets as `/explain`'s do.
+
 ## Risks / Trade-offs
+
+- [A native fork carries the whole conversation into the plan window, including anything sensitive that appeared in it] → Same trade-off as `/fork`. The brief mode (`--brief-only`) is available, and the page shows only plan state and notes.
+- [The plan page is shared beyond the user] → It sits behind the expose login, holds only plan state and notes, and never the exec output.
 
 - [The worst-case estimate leaves budget unused] → `--continue` with the leftover. The report shows `left=`.
 - [`unshare` is unavailable (for example under AppArmor's unprivileged-userns restriction on Ubuntu 24.04)] → The log records `network: not enforced`, and the report shows it next to the spike's verdict.
@@ -123,7 +180,7 @@ The user's requirement is that the plan matches the task, stays in scope and mee
 
 ## Migration Plan
 
-This change is purely additive. `./install.sh` installs the new skill and agent, `--skip-plan` opts out, and uninstall removes them. Existing skills are unchanged, apart from one row in `reference.md`.
+This change is purely additive. `./install.sh` installs the new skill (with `plan-page.py`) and agent, `--skip-plan` opts out, and uninstall removes them; the published plan pages are kept, like `/explain`'s. Existing skills, `fork.sh` and `expose.sh` included, are unchanged, apart from one row in `reference.md`.
 
 ## Open Questions
 
