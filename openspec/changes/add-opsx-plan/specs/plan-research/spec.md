@@ -575,7 +575,7 @@ The plan page and the index of plans SHALL use `/explain`'s page design from one
 - **THEN** it exits non-zero and its message names `/explain`
 
 ### Requirement: Plan page built from explain's elements
-The page SHALL be built from the template's elements: `header.hero`, `.key` cards, `.tscroll` tables with `.pill` states, `.callout` variants, `dl.terms`, a footer naming the sources, and `data-label` labels.
+The page SHALL be built from the template's elements: `header.hero`, `.key` cards, `.tscroll` tables with `.pill` states, `.callout` variants, `dl.terms`, a footer naming the sources, and `data-label` labels. It SHALL follow light and dark mode and set a viewport for phones.
 
 #### Scenario: Same design as explain
 - **WHEN** `plan.sh page p` renders a plan

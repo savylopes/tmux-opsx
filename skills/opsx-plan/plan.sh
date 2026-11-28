@@ -828,7 +828,8 @@ cmd_window() {
   local fork out rc pane
   fork=$(find_fork)
   [ -n "$fork" ] || die "fork.sh not found (install /fork); it opens the plan window."
-  out=$(cd -- "$ROOT" && bash "$fork" open --window --write --cwd "$ROOT" "${fargs[@]+"${fargs[@]}"}" 2>&1); rc=$?
+  rc=0
+  out=$(cd -- "$ROOT" && bash "$fork" open --window --write --cwd "$ROOT" "${fargs[@]+"${fargs[@]}"}" 2>&1) || rc=$?
   if [ "$rc" -ne 0 ]; then printf '%s\n' "$out" >&2; die "fork.sh open failed (exit $rc); no plan window was opened."; fi
   pane=$(printf '%s\n' "$out" | awk '/^fork [0-9]+ pane %/ { print $4; exit }')
   [ -n "$pane" ] || { printf '%s\n' "$out" >&2; die "fork.sh open printed no pane."; }

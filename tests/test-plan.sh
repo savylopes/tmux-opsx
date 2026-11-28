@@ -971,6 +971,9 @@ EOF
   out=$(printf 'brief\n' | win p --open --cli claude); rc=$?; sleep 0.5
   W2=$(printf '%s\n' "$out" | awk '/^window @[0-9]+ plan p opened$/ { print $2 }')
   ok "Window gone: --open opens a new one" '[ $rc -eq 0 ] && [ -n "$W2" ] && [ "$W2" != "$W1" ]'
+  printf '#!/bin/sh\necho "fork: stub refused to open" >&2\nexit 1\n' > "$SP/fork-fail.sh"
+  err=$(printf 'brief\n' | OPSX_FORK_SH="$SP/fork-fail.sh" win fz --open --cli claude 2>&1); rc=$?
+  ok "Window: a fork.sh failure is reported (not exit 1 or 3) and leaves no tagged window" '[ $rc -ne 0 ] && [ $rc -ne 1 ] && [ $rc -ne 3 ] && printf "%s" "$err" | grep -q "stub refused to open" && printf "%s" "$err" | grep -q "fork.sh open failed" && ! tl list-windows -a -F "#{@opsx_plan}" | grep -qx fz'
   tl kill-server 2>/dev/null
 else
   echo "SKIP plan window cases: tmux is not installed"

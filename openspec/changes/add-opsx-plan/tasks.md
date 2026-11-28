@@ -137,7 +137,7 @@
   - looks up a live window by `@opsx_plan` and `@opsx_plan_repo`, selects it and prints `reused` (`here` from inside it), and exits 1 with nothing found and no `--open`;
   - with `--open`, runs `fork.sh open --window --write --cwd <checkout>`, renames the window `plan-<plan>` and tags it.
 
-  Verify on a private `tmux -L` server with a fake agent CLI: "Window opened by default", "Existing window reused", "No tmux and no here refused".
+  Verify on a private `tmux -L` server with a fake agent CLI: "Window opened by default", "Existing window reused", "No tmux and no here refused", and a `fork.sh` failure reported (not exit 1 or 3).
 - [x] 8.3 `plan.sh note <plan> <key>` (stdin, sanitized; keys `summary|scope-in|scope-out|risks|G1|C<n>|<run>:<qid>|spike:<id>`, exit 2 for others) and `plan.sh evidence <plan> <run>:<qid> <path> <line> <excerpt>` (recorded in `evidence.tsv` only when `questions.sh cite` accepts it). Verify with "Evidence must cite".
 - [x] 8.4 `skills/opsx-plan/plan-page.py` (run with `python3 -I`) and `plan.sh page <plan>`:
   - the nine sections, every value HTML-escaped, Markdown subset for notes, a CSP meta tag, a viewport;

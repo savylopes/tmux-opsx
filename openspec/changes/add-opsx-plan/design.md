@@ -133,6 +133,7 @@ A plan can take many turns: two checkpoints, an approval per spike and many suba
   - The parent opens the window for that name.
   - The brief tells the window's agent to run `/opsx-plan … --here --name <name>`, and to run it now: a native fork inherits the `/opsx-plan` turn without `--here`, and without that line it would open a window of its own.
   - When the plan already exists for the source, its window is gone and `--continue` was not given, the skill stops and names `--continue`, as `plan.sh new` does.
+- **Known limit:** a window is found again only through the same plan name. In an `/opsx-task` session, and with a change name or a ticket, the name is deterministic. For free text outside a task, a second call that proposes other words gets a new plan and a new window. Pass the plan name, or use `--continue`, to return to a window.
 - **Why:** the window keeps the calling session free and gives the plan a place the user can return to; `/fork` already does the context hand-over for all five CLIs.
 
 ### D12. `--here` needs no tmux
