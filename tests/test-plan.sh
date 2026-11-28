@@ -3,7 +3,9 @@
 # skill, agents/opsx-spike.md, the install.sh wiring and README.
 #
 # Uses scratch git repos, a scratch HOME and a scratch XDG_STATE_HOME (spike
-# worktrees); no network, no agent CLI, no tmux.
+# worktrees, plan pages); no network and no real agent CLI. The plan window
+# cases run on a private tmux server (tmux -L plan-test-$$) with a fake agent
+# CLI, never your tmux server; expose.sh is always a stub or a missing path.
 # Usage: bash tests/test-plan.sh
 # Assertions are eval'd strings, so variables read only there look unused.
 # shellcheck disable=SC2034,SC2016
@@ -15,7 +17,7 @@ Q=$REPO/skills/opsx-questions/questions.sh
 SK=$REPO/skills/opsx-plan/SKILL.md
 AG=$REPO/agents/opsx-spike.md
 SP=$(cd -P -- "$(mktemp -d "${TMPDIR:-/tmp}/plan-test.XXXXXX")" && pwd)
-trap 'rm -rf "$SP"' EXIT
+trap 'tmux -L "plan-test-$$" kill-server 2>/dev/null; rm -rf "$SP"' EXIT
 export XDG_STATE_HOME=$SP/state
 SROOT=$XDG_STATE_HOME/tmux-opsx/spikes
 pass=0; fail=0
@@ -28,7 +30,7 @@ fm(){ awk '/^---$/{n++; next} n==1{print} n>=2{exit}' "$1"; }
 
 # ---------------------------------------------------------------- usage
 out=$("$P" --help); rc=$?
-ok "--help exits 0 and lists every command" '[ $rc -eq 0 ] && for c in new open status link charge budget estimate fits uncovered continue answer criterion cover attack conformance scope accept ready spike; do printf "%s" "$out" | grep -qE "(^|[ |])$c([ |]|\$)" || { echo "missing $c"; exit 1; }; done'
+ok "--help exits 0 and lists every command" '[ $rc -eq 0 ] && for c in new name window note evidence page open status link charge budget estimate fits uncovered continue answer criterion cover attack conformance scope accept ready spike; do printf "%s" "$out" | grep -qE "(^|[ |])$c([ |]|\$)" || { echo "missing $c"; exit 1; }; done'
 "$P" bogus >/dev/null 2>&1; rc=$?
 ok "unknown command exits non-zero" '[ $rc -ne 0 ]'
 
@@ -773,9 +775,12 @@ REFMD=$REPO/skills/opsx-questions/reference.md
 ok "Plan row in the reference: kinds open and decision" 'grep -qE "^ *\| plan \| \`open\`, \`decision\` \|" "$REFMD" && head -n 3 "$REFMD" | grep -q "/opsx-plan"'
 
 # ---------------------------------------------------------------- 5.2 SKILL.md
-ok "Usage and defaults documented" 'fm "$SK" | grep -qx "name: opsx-plan" && fm "$SK" | grep -qx "trigger: /opsx-plan" && fm "$SK" | grep -q "^description: ." && grep -qxF "/opsx-plan [input] [--budget N] [--rounds N] [--max-spikes N] [--continue]" "$SK" && grep -q -- "--budget\` defaults to 40" "$SK" && grep -q -- "--rounds\` defaults to 2" "$SK" && grep -q -- "--max-spikes\` defaults to 3" "$SK"'
-ok "SKILL.md: helpers in all six skill folders" 'for h in opsx-plan/plan.sh opsx-questions/questions.sh opsx-task/opsx-task.sh; do for d in .claude .cursor .agents .codex .config/opencode .gemini; do grep -q "~/$d/skills/$h" "$SK" || { echo "missing ~/$d/skills/$h"; exit 1; }; done; done'
-ok "No window is created: inline, no opsx-window.sh, no opsx-task.sh start" 'grep -q "runs inline in the current session" "$SK" && grep -q "no new tmux window or session" "$SK" && ! grep -q "opsx-window.sh" "$SK" && ! grep -qE "(opsx-task\.sh|\\\$TK\"?) start" "$SK"'
+ok "Usage and defaults documented" 'fm "$SK" | grep -qx "name: opsx-plan" && fm "$SK" | grep -qx "trigger: /opsx-plan" && fm "$SK" | grep -q "^description: ." && grep -qxF "/opsx-plan [input] [--budget N] [--rounds N] [--max-spikes N] [--continue] [--here]" "$SK" && grep -q -- "\`--here\` runs the plan inline" "$SK" && grep -q -- "--budget\` defaults to 40" "$SK" && grep -q -- "--rounds\` defaults to 2" "$SK" && grep -q -- "--max-spikes\` defaults to 3" "$SK"'
+ok "SKILL.md: helpers in all six skill folders" 'for h in opsx-plan/plan.sh opsx-questions/questions.sh opsx-task/opsx-task.sh fork/fork.sh; do for d in .claude .cursor .agents .codex .config/opencode .gemini; do grep -q "~/$d/skills/$h" "$SK" || { echo "missing ~/$d/skills/$h"; exit 1; }; done; done'
+sec(){ awk -v h="$1" '$0 == "## " h { f = 1; next } f && /^## / { exit } f { print }' "$SK"; }
+ok "Window documented: own window by default, plan.sh window --open through fork.sh open --window --write, brief names --here" 'sec "Runs in its own window" > "$SP/rw" && grep -q "By default the plan runs in \*\*its own tmux window\*\*" "$SP/rw" && grep -q "\"\$PL\" window .<name>. --open" "$SP/rw" && grep -q "fork.sh open --window --write" "$SP/rw" && grep -q -- "--here --name <name>" "$SP/rw" && grep -q "\"\$FK\" native" "$SP/rw" && ! grep -q "opsx-window.sh" "$SK" && ! grep -qE "(opsx-task\.sh|\\\$TK\"?) start" "$SK"'
+ok "--here documented: no tmux on that path, refusal without tmux, never a silent fallback" 'grep -q "no tmux command runs" "$SP/rw" && grep -q "Exit 3 (not in tmux, or no tmux)" "$SP/rw" && grep -q "Never fall back to \`--here\` on your own" "$SP/rw"'
+ok "Second call documented: reused window selected, --continue reopens a gone window, nothing typed into a pane" 'grep -q "window <id> plan <name> reused" "$SP/rw" && grep -q "Never type into a pane yourself" "$SP/rw" && sec "Continue a plan" | grep -q "a window that is gone is opened again"'
 order=$(grep -E "^### [0-9]\. " "$SK" | sed -E "s/^### [0-9]\. //" | paste -sd "|" -)
 ok "Steps in order: framing, coverage, checkpoint 1, research, derived rounds, conformance, checkpoint 2, plan file, report" '[ "$order" = "Framing|Coverage check|Checkpoint 1|Research|Derived rounds|Conformance check|Checkpoint 2|Plan file and ready gate|Report" ]'
 step(){ awk -v h="$1" '$0 ~ "^### [0-9]\\. " h { f = 1; next } f && /^### [0-9]\. / { exit } f && /^## / { exit } f { print }' "$SK"; }
@@ -793,8 +798,9 @@ ok "Approval shows the host's isolation (spike probe) before run | edit | skip" 
 ok "Approval documented: plan fields, run | edit | skip, no spike without run" 'step Research > "$SP/rs" && grep -q "hypothesis" "$SP/rs" && grep -q "files it will write" "$SP/rs" && grep -q "pass and fail criterion" "$SP/rs" && grep -q "network" "$SP/rs" && grep -q "default 120 s, at most 600 s" "$SP/rs" && grep -q "\`run | edit | skip\`" "$SP/rs" && grep -q "No spike runs without \`run\`" "$SP/rs" && grep -q "spike skipped" "$SP/rs"'
 ok "Spikes on Codex and Gemini run in the parent after saying the guard does not apply" 'grep -q "\*\*Codex CLI, Gemini CLI\*\*: say once that the spike guard does not apply here" "$SK"'
 ok "Content documented: header, evidence per item, spike fields, conformance matrix" 'grep -q "\*\*Header\*\*: the source, the linked runs" "$SP/pf" && grep -q "evidence kept" "$SP/pf" && grep -q "hypothesis, command, exit code, verdict and the copied files" "$SP/pf" && grep -q "plan.sh conformance\` matrix" "$SP/pf"'
-ok "Write rule documented: own files only, never openspec new change or /opsx:propose" 'grep -q "^## Write only on command" "$SK" && grep -q "write nothing outside \`.opsx/plans/\`, \`.opsx/questions/\` and the spike worktrees" "$SK" && grep -q "never run \`openspec new change\` or \`/opsx:propose\` yourself" "$SK"'
-ok "Report documented: path, budget, spikes, matrix, not covered with --continue, propose" 'step Report > "$SP/rp" && grep -q "plan path" "$SP/rp" && grep -q "budget" "$SP/rp" && grep -q "spikes run" "$SP/rp" && grep -q "skipped" "$SP/rp" && grep -q "conformance matrix" "$SP/rp" && grep -q "not-covered item" "$SP/rp" && grep -q -- "--continue" "$SP/rp" && grep -q "propose command" "$SP/rp"'
+ok "Write rule documented: own files only, never openspec new change or /opsx:propose" 'grep -q "^## Write only on command" "$SK" && grep -q "write nothing outside \`.opsx/plans/\`, \`.opsx/questions/\`, the spike worktrees, the plan pages folder and the plan window" "$SK" && grep -q "never run \`openspec new change\` or \`/opsx:propose\` yourself" "$SK"'
+ok "Report documented: path, budget, spikes, matrix, not covered with --continue, propose" 'step Report > "$SP/rp" && grep -q "plan path" "$SP/rp" && grep -q "budget" "$SP/rp" && grep -q "spikes run" "$SP/rp" && grep -q "skipped" "$SP/rp" && grep -q "conformance matrix" "$SP/rp" && grep -q "not-covered item" "$SP/rp" && grep -q -- "--continue" "$SP/rp" && grep -q "propose command" "$SP/rp" && grep -q "the plan page" "$SP/rp"'
+ok "Page regeneration documented: plan.sh page at both checkpoints and the end, no secrets in notes" 'step "Checkpoint 1" | grep -q "\"\$PL\" page" && step "Checkpoint 2" | grep -q "\"\$PL\" page" && step "Plan file and ready gate" | grep -q "\"\$PL\" page" && sec "Plan page" | grep -q "Never put secrets in a note"'
 ok "Continue documented: plan.sh continue, contested only when named" 'grep -q "^## Continue a plan" "$SK" && grep -q "continue .<name>. --budget" "$SK" && grep -q "only when the user names it" "$SK"'
 ok "SKILL.md: every plan.sh command it names exists in --help" '( for c in $(grep -oE "\\\$PL\" [a-z]+" "$SK" | awk "{print \$2}" | sort -u); do "$P" --help | grep -qE "(^|[ |])$c([ |]|\$)" || { echo "missing: $c"; exit 1; }; done )'
 ok "SKILL.md: every questions.sh command it names exists" '( for c in $(grep -oE "\\\$QS\" [a-z]+" "$SK" | awk "{print \$2}" | sort -u); do "$Q" --help | grep -qE "questions\.sh $c( |\$)" || { echo "missing: $c"; exit 1; }; done )'
@@ -813,7 +819,7 @@ run_install(){
      --skip-commands --skip-mcp --skip-memory --no-backup "$@" </dev/null 2>&1)
 }
 out=$(run_install); rc=$?
-ok "Install: plan.sh executable in every skill folder" '[ $rc -eq 0 ] && [ -x "$IH/.claude/skills/opsx-plan/plan.sh" ] && [ -x "$IH/.claude/skills/opsx-plan/spike-guard.sh" ] && [ -x "$IH/.claude/skills/opsx-plan/spike-sandbox.py" ] && [ -f "$IH/.claude/skills/opsx-plan/SKILL.md" ] && [ "$(n_p_dirs)" -eq 6 ]'
+ok "Install: plan.sh executable in every skill folder" '[ $rc -eq 0 ] && [ -x "$IH/.claude/skills/opsx-plan/plan.sh" ] && [ -x "$IH/.claude/skills/opsx-plan/spike-guard.sh" ] && [ -x "$IH/.claude/skills/opsx-plan/spike-sandbox.py" ] && [ -f "$IH/.claude/skills/opsx-plan/plan-page.py" ] && [ -f "$IH/.config/opencode/skills/opsx-plan/plan-page.py" ] && [ -f "$IH/.claude/skills/opsx-plan/SKILL.md" ] && [ "$(n_p_dirs)" -eq 6 ]'
 ok "Install: verify reports plan files without warnings" 'printf "%s" "$out" | grep -q "plan.sh and spike-guard.sh parse" && ! printf "%s" "$out" | grep -E "missing|not executable|failed to parse" | grep -qE "opsx-plan|spike"'
 CA=$IH/.claude/agents/opsx-spike.md
 ok "Installed for Claude and Cursor: guard path and model from models.conf" 'fm "$CA" | grep -qxF "          command: '"'"'test \"\$(bash $IH/.claude/skills/opsx-plan/spike-guard.sh)\" = allow || exit 2'"'"'" && fm "$CA" | grep -qx "model: sonnet" && [ -f "$IH/.cursor/agents/opsx-spike.md" ]'
@@ -850,6 +856,125 @@ ok "README entries: section, overview line and install row naming /opsx-plan" 'g
 ok "README: usage line matches SKILL.md, --skip-plan listed" 'u=$(grep -m1 -E "^/opsx-plan \[input\]" "$SK"); grep -qF "$u" "$RD" && grep -q -- "--skip-plan" "$RD"'
 ok "README: budget, --continue, isolation layers, Cursor and bash script.sh gaps" 'sed -n "/^### Planning before a proposal/,/^---\$/p" "$RD" > "$SP/rdp" && grep -q "^\*\*Budget\.\*\*" "$SP/rdp" && grep -q -- "--continue" "$SP/rdp" && grep -q "spike-guard.sh" "$SP/rdp" && grep -q "only the approval and the agent.s instructions protect a Cursor spike" "$SP/rdp" && grep -q "bash probe.sh" "$SP/rdp" && grep -q "ready" "$SP/rdp" && grep -q ".opsx/plans/" "$SP/rdp"'
 ok "README: uninstall keeps .opsx/plans/ and spike state" 'sed -n "/^## Uninstall/,/^---\$/p" "$RD" | grep -q "\`.opsx/plans/\` plans" && sed -n "/^## Uninstall/,/^---\$/p" "$RD" | grep -q "ops-spike"'
+
+# ---------------------------------------------------------------- 8. name, --here, page, window
+R8=$(newrepo shop)
+PR8=$XDG_STATE_HOME/tmux-opsx/plans/shop
+(cd "$R8" && "$P" new med-43 --source ticket:MED-43 >/dev/null)
+before=$(cd "$R8" && find .opsx | sort | md5sum)
+o1=$(cd "$R8" && "$P" name med-43 --source ticket:MED-43); o2=$(cd "$R8" && "$P" name med-43 --source text:other)
+ok "Name previewed: exists for the same source, -2 new for another, nothing created" '[ "$o1" = "med-43 exists" ] && [ "$o2" = "med-43-2 new" ] && [ "$(cd "$R8" && find .opsx | sort | md5sum)" = "$before" ]'
+
+# --here: no tmux call on the whole plan path (a tmux that only logs its calls).
+mkdir -p "$SP/tmuxlog"; : > "$SP/tmux.calls"
+printf '#!/bin/sh\necho "$*" >> "%s"\nexit 1\n' "$SP/tmux.calls" > "$SP/tmuxlog/tmux"; chmod +x "$SP/tmuxlog/tmux"
+here(){ (cd "$R8" && env -u TMUX -u TMUX_PANE PATH="$SP/tmuxlog:$PATH" OPSX_EXPOSE_SH="$SP/missing-expose.sh" "$@"); }
+rcs=""
+here "$P" new p --source text:p >/dev/null; rcs="$rcs$?"
+printf 'Ship the export\n' | here "$P" criterion add p G1 conversation; rcs="$rcs$?"
+printf 'Streams, not buffers\n' | here "$P" note p summary >/dev/null; rcs="$rcs$?"
+out=$(here "$P" page p); rcs="$rcs$?"
+ok "Here works without tmux: new, criterion add, note and page exit 0 and run no tmux" '[ "$rcs" = 0000 ] && [ ! -s "$SP/tmux.calls" ] && [ -f "$PR8/p/index.html" ]'
+h2s=$(grep -o '<h2 class="prose">[^<]*</h2>' "$PR8/p/index.html" | sed 's/<[^>]*>//g' | paste -sd'|' -)
+ok "Page sections in order: nine sections even when empty" '[ "$h2s" = "Goal and scope|Acceptance criteria|Open questions|Decisions|Spikes|Found out of scope|Asked of the user|Not covered|Budget" ]'
+ok "Local only without expose: exit 0, # local only, last line the page file" 'printf "%s\n" "$out" | grep -q "^# local only" && [ "$(printf "%s\n" "$out" | tail -n1)" = "$PR8/p/index.html" ]'
+ok "Page: CSP meta (explain's policy without Mermaid), viewport, light/dark, fonts link the only external resource" 'f=$PR8/p/index.html; grep -q "http-equiv=\"Content-Security-Policy\" content=\"default-src &#x27;none&#x27;; script-src &#x27;unsafe-inline&#x27;; style-src &#x27;self&#x27; &#x27;unsafe-inline&#x27; https://fonts.googleapis.com;" "$f" && grep -q "name=\"viewport\"" "$f" && grep -q "prefers-color-scheme:dark" "$f" && ! grep -Eqi "<(iframe|img|object|embed)" "$f" && [ "$(grep -c "<link " "$f")" -eq 1 ] && grep -q "<link rel=\"stylesheet\" href=\"https://fonts.googleapis.com/" "$f" && ! grep -Eq "src=\"" "$f" && ! grep -q "jsdelivr" "$f"'
+
+# Every item, and hostile text.
+H='<script>alert(1)</script> "><img src=x onerror=alert(1)> </textarea>'
+printf 'Goal %s\n' "$H" | here "$P" criterion add p G1 conversation
+printf 'C1 %s\n' "$H" | here "$P" criterion add p C1 conversation
+printf 'C2 plain\n' | here "$P" criterion add p C2 conversation
+printf 'Q1\topen\ttext\tWhere %s?\nQ2\tdecision\ttext\tUse streams\n' "$H" > "$SP/q8.tsv"
+RUN8=$(cd "$R8" && "$Q" run new settle --questions-file "$SP/q8.tsv" --rounds 2)
+(cd "$R8" && "$P" link p "$RUN8" && "$Q" record "$RUN8" Q1 --round 1 --stage answer --verdict answered --sources 1 \
+  && "$Q" record "$RUN8" Q2 --round 1 --stage challenge-a --verdict weakened --sources 1)
+(cd "$R8" && "$P" cover p C1 Q1 covered)
+printf 'Answer **bold** `code` %s\n\n- one\n' "$H" | here "$P" note p "$RUN8:Q1" >/dev/null
+printf 'Accepted because %s\n' "$H" | here "$P" accept p C2 >/dev/null
+(cd "$R8" && "$P" evidence p "$RUN8:Q1" README.md 1 'hello'); rc1=$?
+(cd "$R8" && "$P" evidence p "$RUN8:Q1" README.md 1 'not in the file' 2>/dev/null); rc2=$?
+ok "Evidence must cite: a matching excerpt is recorded, a wrong one exits non-zero and is not" '[ $rc1 -eq 0 ] && [ $rc2 -ne 0 ] && [ "$(wc -l < "$R8/.opsx/plans/p/evidence.tsv")" -eq 1 ] && grep -q "hello" "$R8/.opsx/plans/p/evidence.tsv"'
+(cd "$R8" && "$P" note p "bad key" </dev/null >/dev/null 2>&1); rc=$?
+ok "Note: unknown key refused with exit 2" '[ $rc -eq 2 ]'
+wt8=$(cd "$R8" && "$P" spike new p S1)
+(cd "$R8" && "$P" spike exec p S1 -- true >/dev/null 2>&1)
+(cd "$R8" && "$P" spike 'done' p S1 --verdict confirmed >/dev/null 2>&1)
+out=$(here "$P" page p); rc=$?
+F8=$PR8/p/index.html
+ok "Page has every item: criterion status, question state, note, evidence, decision verdict, spike result link" '[ $rc -eq 0 ] && grep -q "<span class=\"pill ok\">covered</span>" "$F8" && grep -q ">accepted</span>" "$F8" && grep -q "<span class=\"pill warn\">challenging</span>" "$F8" && grep -q "<strong>bold</strong>" "$F8" && grep -q "<code>README.md:1</code>" "$F8" && grep -q "<span class=\"pill warn\">weakened</span>" "$F8" && grep -q "href=\"spikes/S1.html\"" "$F8" && [ -f "$PR8/p/spikes/S1.html" ] && grep -q ">confirmed</span>" "$F8" && grep -q "verdict: confirmed" "$PR8/p/spikes/S1.html" && grep -q "<div class=\"key\" id=\"T1\" data-label=\"T1\">" "$F8"'
+ok "Hostile text escaped: no tag or handler from plan text (the template's one script only), shown as &lt;script&gt;" 'for f in "$F8" "$PR8/p/spikes/S1.html"; do [ "$(grep -o "<script" "$f" | wc -l)" -eq 1 ] && ! grep -q "<script>alert" "$f" && ! grep -Eqi "<(img|textarea)" "$f" || exit 1; done && ! grep -q "\"><img" "$F8" && grep -q "&lt;script&gt;alert(1)&lt;/script&gt;" "$F8" && grep -q "&quot;&gt;&lt;img src=x onerror=alert(1)&gt;" "$F8"'
+# One design: the page's <style>, fonts link and trailing script are explain's template's, and the
+# policy is explain's EXPLAIN_CSP without the Mermaid file.
+EXT=$(awk '/<!-- explain-page-template -->/{a=1;next} a&&!i&&/^```/{i=1;next} i&&/^```/{exit} i' "$REPO/skills/explain/SKILL.md")
+estyle=$(printf '%s\n' "$EXT" | awk '/^<style>/{s=1} s{print} /^<\/style>/{exit}')
+pstyle=$(awk '/^<style>/{s=1} s{print} /^<\/style>/{exit}' "$F8")
+ok "Page uses explain's design: the same style block, fonts link and reload script as the explain template" '[ -n "$estyle" ] && [ "$estyle" = "$pstyle" ] && grep -qF "$(printf "%s\n" "$EXT" | grep "<link rel=\"stylesheet\"")" "$F8" && grep -q "location.reload()" "$F8" && grep -q "class=\"hero\"" "$F8" && grep -q "class=\"eyebrow\"" "$F8" && grep -q "class=\"lede\"" "$F8" && grep -q "class=\"tscroll\"" "$F8" && grep -q "class=\"callout" "$F8" && grep -q "<footer>" "$F8"'
+ecsp=$(bash -c 'eval "$(grep -E "^(MERMAID_URL|FONT_CSS_HOST|FONT_HOST|EXPLAIN_CSP)=" "$1")"; printf "%s" "${EXPLAIN_CSP/ $MERMAID_URL/}"' _ "$REPO/skills/explain/explain.sh")
+ok "Page CSP is explain's EXPLAIN_CSP without the Mermaid file" '[ -n "$ecsp" ] && [ "$(python3 -I "$REPO/skills/opsx-plan/plan-page.py" csp)" = "$ecsp" ]'
+mkdir -p "$SP/notpl/opsx-plan"; cp "$P" "$REPO/skills/opsx-plan/plan-page.py" "$SP/notpl/opsx-plan/"
+err=$(cd "$R8" && OPSX_EXPOSE_SH="$SP/missing-expose.sh" "$SP/notpl/opsx-plan/plan.sh" page p 2>&1); rc=$?
+ok "Page without /explain's template: refused, naming /explain" '[ $rc -ne 0 ] && printf "%s" "$err" | grep -q "install /explain"'
+ok "Page never shows exec output (exec.log is not published)" '! grep -rq "=== exec" "$PR8/p"'
+
+# Clean rebuild.
+here "$P" new q --source text:q >/dev/null; printf 'Other goal\n' | here "$P" criterion add q G1 conversation; here "$P" page q >/dev/null
+: > "$PR8/p/stray.txt"; mkdir -p "$PR8/p/old-dir"
+here "$P" page p >/dev/null; rc=$?
+ok "No stale files: stray file gone, no temp dir left, other plan kept, index lists both" '[ $rc -eq 0 ] && [ ! -e "$PR8/p/stray.txt" ] && [ ! -e "$PR8/p/old-dir" ] && [ -z "$(ls -A "$PR8" | grep -E "\.(new|old)\.")" ] && [ -f "$PR8/q/index.html" ] && grep -q "href=\"p/\"" "$PR8/index.html" && grep -q "href=\"q/\"" "$PR8/index.html" && [ "$(stat -c %a "$PR8")" = 700 ]'
+
+# Publish through a stub expose.sh.
+cat > "$SP/stub-expose.sh" <<EOF
+#!/usr/bin/env bash
+printf '%s\n' "\$*" >> "$SP/stub-expose.log"
+[ "\$(cat "$SP/stub-expose.mode" 2>/dev/null)" = unconfigured ] && { echo "expose: not configured" >&2; exit 3; }
+echo "exposed at https://plans--shop.example.test"; echo "https://plans--shop.example.test"
+EOF
+chmod +x "$SP/stub-expose.sh"; : > "$SP/stub-expose.log"
+out=$(cd "$R8" && OPSX_EXPOSE_SH="$SP/stub-expose.sh" "$P" page p); rc=$?
+UP8=$(tail -n1 "$SP/stub-expose.log")
+ok "Published through expose: up --dir <pages dir> --name plans --project shop --hide *.sha256 --csp <strict>, URL last" '[ $rc -eq 0 ] && [[ "$UP8" == "up --dir $PR8 --name plans --project shop --hide *.sha256 --csp default-src '"'"'none'"'"'; "* ]] && [ "$(printf "%s\n" "$out" | tail -n1)" = "https://plans--shop.example.test/p/" ]'
+echo unconfigured > "$SP/stub-expose.mode"
+out=$(cd "$R8" && OPSX_EXPOSE_SH="$SP/stub-expose.sh" "$P" page p); rc=$?
+ok "Local only when expose is not configured (exit 3): page written, file path last" '[ $rc -eq 0 ] && printf "%s\n" "$out" | grep -q "^# local only" && [ "$(printf "%s\n" "$out" | tail -n1)" = "$F8" ] && [ -f "$F8" ]'
+
+# No tmux and no --here: a PATH without any tmux binary.
+mkdir -p "$SP/notmux"
+for d in /usr/local/bin /usr/bin /bin; do for f in "$d"/*; do n=${f##*/}; [ "$n" = tmux ] || [ -e "$SP/notmux/$n" ] || ln -s "$f" "$SP/notmux/$n" 2>/dev/null; done; done
+err=$(cd "$R8" && printf 'brief\n' | env -u TMUX -u TMUX_PANE PATH="$SP/notmux" "$P" window p --open 2>&1); rc=$?
+ok "No tmux and no here refused: exit 3, message names --here" '[ $rc -eq 3 ] && printf "%s" "$err" | grep -q -- "--here"'
+
+# Plan window on a private tmux server with a fake agent CLI.
+if command -v tmux >/dev/null 2>&1; then
+  mkdir -p "$SP/fakebin"
+  cat > "$SP/fakebin/claude" <<'EOF'
+#!/usr/bin/env bash
+[ "${1:-}" = --help ] && exit 0
+{ for a in "$@"; do printf 'ARG=%s\n' "${a:0:80}"; done; } > "$FORK_DIR/fake-claude.log"
+exec sleep 600
+EOF
+  chmod +x "$SP/fakebin/claude"
+  tl(){ tmux -L "plan-test-$$" "$@"; }
+  env -u CLAUDE_CODE_SESSION_ID tmux -L "plan-test-$$" -f /dev/null new-session -d -s ps -x 200 -y 50 'exec sleep 3000'
+  wsock=$(tl display -p '#{socket_path}'); wpid=$(tl display -p '#{pid}'); WP0=$(tl display -p -t ps '#{pane_id}')
+  win(){ (cd "$R8" && env TMUX="$wsock,$wpid,0" TMUX_PANE="${WPANE:-$WP0}" PATH="$SP/fakebin:$PATH" FORK_HOST_CLI=none FORK_CLAUDE_WRITE_MODE=manual "$P" window "$@"); }
+  (cd /; win zz >/dev/null 2>&1); rc=$?
+  ok "Window: none for the plan and no --open exits 1" '[ $rc -eq 1 ]'
+  out=$(printf '## Question\nRun /opsx-plan now with --here --name p\n' | win p --open --cli claude); rc=$?; sleep 1
+  W1=$(printf '%s\n' "$out" | awk '/^window @[0-9]+ plan p opened$/ { print $2 }')
+  ok "Window opened by default: plan-p, tagged @opsx_plan and @opsx_plan_repo, no @opsx_change, writable fork" '[ $rc -eq 0 ] && [ -n "$W1" ] && [ "$(tl display -p -t "$W1" "#{window_name}")" = plan-p ] && [ "$(tl show-options -wqv -t "$W1" @opsx_plan)" = p ] && [ "$(tl show-options -wqv -t "$W1" @opsx_plan_repo)" = "$R8" ] && [ -z "$(tl show-options -wqv -t "$W1" @opsx_change)" ] && grep -rqx "ARG=manual" "$XDG_STATE_HOME/agent-forks" && grep -rq "Run /opsx-plan now with --here --name p" "$XDG_STATE_HOME/agent-forks"'
+  out=$(printf 'brief\n' | win p --open --cli claude); rc=$?
+  ok "Existing window reused: same id, no second plan-p window" '[ $rc -eq 0 ] && [ "$out" = "window $W1 plan p reused" ] && [ "$(tl list-windows -a -F "#{@opsx_plan}" | grep -cx p)" -eq 1 ]'
+  WPANE=$(tl display -p -t "$W1" "#{pane_id}"); out=$(win p); rc=$?; WPANE=""
+  ok "Window: from inside the plan window it answers here" '[ $rc -eq 0 ] && [ "$out" = "window $W1 plan p here" ]'
+  tl kill-window -t "$W1"
+  out=$(printf 'brief\n' | win p --open --cli claude); rc=$?; sleep 0.5
+  W2=$(printf '%s\n' "$out" | awk '/^window @[0-9]+ plan p opened$/ { print $2 }')
+  ok "Window gone: --open opens a new one" '[ $rc -eq 0 ] && [ -n "$W2" ] && [ "$W2" != "$W1" ]'
+  tl kill-server 2>/dev/null
+else
+  echo "SKIP plan window cases: tmux is not installed"
+fi
 
 echo "---"
 echo "$pass passed, $fail failed"

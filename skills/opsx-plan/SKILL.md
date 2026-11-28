@@ -1,6 +1,6 @@
 ---
 name: opsx-plan
-description: "Plan a change before /opsx:propose, inline in the current session (usually an /opsx-task session after /opsx:explore): frame the task into a goal, scope, acceptance criteria, open questions, decisions and spike candidates; research them within a fixed subagent budget through questions.sh settle and challenge runs (read-only ops-researcher) and user-approved spikes (ops-spike, a proof of concept in a disposable worktree); check the conclusion against every criterion and the scope; ask the user only the residue; and write .opsx/plans/<name>.md, printing the /opsx:propose command only when plan.sh ready passes. Resume with --continue. Works from Claude Code, Cursor CLI, Codex CLI, OpenCode and Gemini CLI. Use when the user types /opsx-plan, or asks to 'plan this before proposing', 'research this task', 'do a spike'. Trigger: /opsx-plan"
+description: "Plan a change before /opsx:propose, in its own tmux window by default (a native fork of this conversation on Claude Code and OpenCode, a summary brief elsewhere, through /fork), or inline in the current session with --here (no tmux needed): frame the task into a goal, scope, acceptance criteria, open questions, decisions and spike candidates; research them within a fixed subagent budget through questions.sh settle and challenge runs (read-only ops-researcher) and user-approved spikes (ops-spike, a proof of concept in a disposable worktree); check the conclusion against every criterion and the scope; ask the user only the residue; write .opsx/plans/<name>.md and a clean HTML plan page published through /expose (plan.sh page), printing the /opsx:propose command only when plan.sh ready passes. Resume with --continue. Works from Claude Code, Cursor CLI, Codex CLI, OpenCode and Gemini CLI. Use when the user types /opsx-plan, or asks to 'plan this before proposing', 'research this task', 'do a spike'. Trigger: /opsx-plan"
 trigger: /opsx-plan
 ---
 
@@ -11,8 +11,9 @@ Research everything about a task that the repository, the specs, the tickets, th
 ## Usage
 
 ```
-/opsx-plan [input] [--budget N] [--rounds N] [--max-spikes N] [--continue]
-/opsx-plan                                   # the task of this conversation (an /opsx-task session)
+/opsx-plan [input] [--budget N] [--rounds N] [--max-spikes N] [--continue] [--here]
+/opsx-plan                                   # the task of this conversation, in its own window
+/opsx-plan --here                            # the same, inline in this conversation (no tmux needed)
 /opsx-plan MED-43 --budget 60
 /opsx-plan "can we stream the export instead of buffering it?" --max-spikes 1
 /opsx-plan med-43 --continue --budget 20     # resume: research only what was not covered
@@ -22,10 +23,41 @@ Research everything about a task that the repository, the specs, the tickets, th
 - `--rounds` defaults to 2: the cap on derived rounds (follow-ups the validated answers raise).
 - `--max-spikes` defaults to 3: the cap on spikes.
 - `--continue` reopens an existing plan, adds `--budget` (default 40) to its budget and researches only the items that were not covered.
+- `--here` runs the plan inline in this conversation instead of its own window. It needs no tmux.
+- `--name <plan>` is internal: the brief of a plan window passes it so the window's agent uses the name its window was opened for.
 
-## Runs inline
+## Runs in its own window
 
-The plan runs inline in the current session: no new tmux window or session is created, so the conversation that came before (for example `/opsx:explore` in an `/opsx-task` session) is its context. Subagents never see that conversation, only the briefs you write.
+By default the plan runs in **its own tmux window**, named `plan-<name>`, so this session stays free and the plan has a place to return to. With **`--here`** it runs inline in this conversation instead, from step 1 below, and **no tmux command runs**: never call `plan.sh window` or `fork.sh` on that path. Either way the conversation that came before (for example `/opsx:explore` in an `/opsx-task` session) is the plan's context, and subagents see it only through the briefs you write.
+
+Without `--here`:
+
+1. **Name the plan** as step 1 says (`"$TK" find` in an `/opsx-task` session, else 2-4 kebab-case words, or the name given with `--continue`), then fix it without creating anything: `"$PL" name '<name>' --source '<source>'` prints `<name> new` or `<name> exists`. Use the name it prints.
+2. **Return to a live window**: `"$PL" window '<name>'`.
+   - `window <id> plan <name> reused`: the plan's window is live and now selected. Tell the user and stop. With `--continue`, also print the command to type there, `/opsx-plan <name> --continue --budget <N> --here`. Never type into a pane yourself.
+   - `window <id> plan <name> here`: you are the plan window; go on with `--here`.
+   - Exit 3 (not in tmux, or no tmux): stop and tell the user to run `/opsx-plan … --here` to plan in this conversation. **Never fall back to `--here` on your own.**
+   - Exit 1 (no window): go on.
+3. When `name` said `exists`, `--continue` was not given and no window is live, stop: tell the user to resume it with `/opsx-plan <name> --continue`.
+4. **Open the window.** Ask fork.sh which brief to write, exactly as `/fork` does: `"$FK" native`. It prints `full …` (Claude Code, OpenCode: the window's agent is a native fork of this conversation) or `brief <reason>` (Cursor, Codex, Gemini, or no session id: it knows only the brief). Then pipe the brief (a quoted heredoc, or a scratch file for untrusted text) to:
+
+   ```bash
+   "$PL" window '<name>' --open --parent-model <your own model id> < <brief file>
+   ```
+
+   The brief:
+
+   ```
+   ## Question
+   Run /opsx-plan now, in this window, with: <input> --here --name <name> [--budget N] [--rounds N] [--max-spikes N] [--continue]
+
+   ## Context            (only for a `brief …` answer: goal, source, what the exploration found, 5-15 lines)
+
+   ## Role
+   You are the plan window of /opsx-plan for plan <name>. Run the plan with --here: do not open another window.
+   ```
+
+   It opens a **writable** fork (`fork.sh open --window --write`) in the repository root, names the window `plan-<name>`, tags it `@opsx_plan` / `@opsx_plan_repo` and prints `window <id> plan <name> opened` with the fork's `# context:` line. Tell the user where the plan runs and stop: the window does the rest.
 
 ## Files
 
@@ -39,6 +71,8 @@ QS=$(ls ~/.claude/skills/opsx-questions/questions.sh ~/.cursor/skills/opsx-quest
   ~/.agents/skills/opsx-questions/questions.sh ~/.codex/skills/opsx-questions/questions.sh \
   ~/.config/opencode/skills/opsx-questions/questions.sh ~/.gemini/skills/opsx-questions/questions.sh 2>/dev/null | head -n1)
 REF=$(dirname "$QS")/reference.md
+FK=$(ls ~/.claude/skills/fork/fork.sh ~/.cursor/skills/fork/fork.sh ~/.agents/skills/fork/fork.sh \
+  ~/.codex/skills/fork/fork.sh ~/.config/opencode/skills/fork/fork.sh ~/.gemini/skills/fork/fork.sh 2>/dev/null | head -n1)
 TK=$(ls ~/.claude/skills/opsx-task/opsx-task.sh ~/.cursor/skills/opsx-task/opsx-task.sh \
   ~/.agents/skills/opsx-task/opsx-task.sh ~/.codex/skills/opsx-task/opsx-task.sh \
   ~/.config/opencode/skills/opsx-task/opsx-task.sh ~/.gemini/skills/opsx-task/opsx-task.sh 2>/dev/null | head -n1)
@@ -67,7 +101,7 @@ Turn it into:
 - **criteria**: the goal as `G1` and every acceptance criterion as `C1`, `C2`, ... Criteria come from the ticket's acceptance criteria and Definition of Done, the `/opsx-task` brief's `## Acceptance criteria`, or the conversation. When the input has none, derive them from the goal and scope and tag each `[derived criterion]`; the user confirms them with the list in step 3;
 - **open questions** (`[open]`), **decisions** already taken (`[decision]`) and **spike candidates** (`[spike]`: a question only running code can settle), each with its source.
 
-**Name the plan.** In an `/opsx-task` session pass the task's source to `"$TK" find --source '<source>'`: the plan name equals the task name (for example `MED-43`). Otherwise propose 2-4 kebab-case words, checked with `"$TK" name '<name>' --source '<source>'`. Then create the plan:
+**Name the plan.** In a plan window (`--name <plan>` given), use that name as is; when `plan.sh new` prints another name, tell the user. In an `/opsx-task` session pass the task's source to `"$TK" find --source '<source>'`: the plan name equals the task name (for example `MED-43`). Otherwise propose 2-4 kebab-case words, checked with `"$TK" name '<name>' --source '<source>'`. Then create the plan:
 
 ```bash
 "$PL" new '<name>' --source '<source>' --budget <N> --rounds <N> --max-spikes <N>
@@ -101,6 +135,8 @@ Show the goal, the scope (in and out), the criteria (with `[derived criterion]` 
 ```
 
 plus one per spike, against `"$PL" budget '<plan>'`. The user confirms, edits, removes or adds items and criteria. **No research subagent and no spike starts before the user confirms the list and the estimate.**
+
+Then write the plan's prose and publish the plan page (see "Plan page"): `"$PL" note '<plan>' summary`, `scope-in` and `scope-out` (text on stdin from a scratch file), then `"$PL" page '<plan>'`, and show the URL it prints.
 
 ### 4. Research
 
@@ -173,6 +209,8 @@ Ask the user, with buttons where the CLI has a question tool, about the residue:
 
 Save each answer as a citable file: write it to a scratch file, then `"$PL" answer '<plan>' '<item>' < <file>`; for `accept`, `"$PL" accept '<plan>' <crit> < <file>` with the user's reason. `research more` records the item with `plan.sh uncovered` for `--continue`; the criterion comes back once a later `cover` records it as covered. `out of scope` marks it with `"$PL" scope '<plan>' <crit> out '<the user's reason>'`, which resolves the criterion at the ready gate like `accept`. User answers are not challenged.
 
+Then regenerate the plan page: `"$PL" page '<plan>'`, and show its URL.
+
 ### 8. Plan file and ready gate
 
 Fill `.opsx/plans/<name>.md` (the skeleton `plan.sh new` wrote; keep its headings and their order):
@@ -192,6 +230,8 @@ Then run `"$PL" ready '<plan>'`. It passes when `G1` exists and has no standing 
 
 When it exits 1, print the blocking criteria it listed and the command to resume, `/opsx-plan <name> --continue`, instead of the propose command.
 
+Finally render the plan page once more, from the final state: `"$PL" page '<plan>'`.
+
 ### 9. Report
 
 End with:
@@ -201,12 +241,28 @@ End with:
 - the conformance matrix and the `plan.sh ready` result;
 - every not-covered item with its reason, and the `/opsx-plan <name> --continue [--budget N]` command;
 - the follow-ups the derived rounds added;
+- the plan page: the URL `plan.sh page` printed last (or its file path with the `# local only` note);
 - the propose command, when ready.
 
 ## Continue a plan
 
-`/opsx-plan <name> --continue [--budget N]`: run `"$PL" continue '<name>' --budget <N>` (default 40). It adds `N` to the budget and prints the not-covered items (`<item>\t<reason>`), clearing them from the list (a copy stays in `.opsx/plans/<name>/uncovered.last`, so a session that dies mid-continue can pick them up from there). Research only those items, from step 4 on, then the conformance check, checkpoint 2 and the plan file again. A `contested` item is re-researched only when the user names it.
+`/opsx-plan <name> --continue [--budget N]`: run `"$PL" continue '<name>' --budget <N>` (default 40). It adds `N` to the budget and prints the not-covered items (`<item>\t<reason>`), clearing them from the list (a copy stays in `.opsx/plans/<name>/uncovered.last`, so a session that dies mid-continue can pick them up from there). Research only those items, from step 4 on, then the conformance check, checkpoint 2, the plan file and the plan page again. Without `--here`, `--continue` first goes to the plan's window (see "Runs in its own window"): a live window is selected and you print the command to type there; a window that is gone is opened again with a brief that names `--continue`. A `contested` item is re-researched only when the user names it.
+
+## Plan page
+
+`"$PL" page '<plan>'` renders one self-contained HTML page from the plan's files and publishes it; you never write HTML. Run it after checkpoint 1, after checkpoint 2, at the end and after `--continue`. Every render rebuilds the plan's folder from nothing, so the page never goes stale and no old file survives.
+
+- **Sections**, always in this order: goal and scope, acceptance criteria (`covered`, `partial`, `missing`, `accepted`, `out-of-scope`), open questions (state, answer, cited evidence), decisions (verdict, evidence), spikes (verdict, isolation, a link to the result), found out of scope, asked of the user (with the user's answers), not covered, budget.
+- **Prose comes from notes**, written to a scratch file and passed on stdin: `"$PL" note '<plan>' <key> < <file>`. Keys: `summary`, `scope-in`, `scope-out`, `risks`, a criterion id (`G1`, `C<n>`), `<run>:<qid>` (the validated answer to a question, or the case for a decision) and `spike:<id>`. Write the answer note for each item once it is validated. A small Markdown subset is rendered: paragraphs, `-` lists, `` `code` ``, `**bold**`.
+- **Design**: `/explain`'s, from one source: the page takes the fonts, the `<style>` and the reload script of the `<!-- explain-page-template -->` block in `/explain`'s `SKILL.md`.
+  - The hero holds the plan name and the goal, followed by key cards for the status, criteria met, open residue, budget and spikes.
+  - Pill tables show the criteria and the decision verdicts; callouts show the residue, what blocks the proposal and partial isolation.
+  - The CSP is explain's, without Mermaid.
+  - `page` needs `/explain` installed next to this skill.
+- **Evidence** is recorded per question or decision only when it cites: `"$PL" evidence '<plan>' '<run>:<qid>' '<path>' '<line>' '<excerpt>'` runs `questions.sh cite` and refuses evidence that does not match.
+- **Never put secrets in a note**: no keys, tokens, passwords, cookies, connection strings or environment values, not even partly. Name the setting instead. The page may be shared beyond the user. Exec output is never published.
+- **Where it goes**: `${XDG_STATE_HOME:-~/.local/state}/tmux-opsx/plans/<project>/<plan>/`, a folder made only for publishing, exposed once through `/expose` as `plans`: `https://plans--<project>.<domain>/<plan>/`, with the index of plans at `/`. `page` prints that URL as its last line. Without a configured `/expose` it prints `# local only` and the page's file path: show that path.
 
 ## Write only on command
 
-Until the user commands otherwise, write nothing outside `.opsx/plans/`, `.opsx/questions/` and the spike worktrees (the one exception: `plan.sh new` adds `.opsx/plans/` and `questions.sh` adds `.opsx/questions/` to the repository `.gitignore`, once each). Do not edit specs, design.md, proposal.md, tickets or memory, and do not create an OpenSpec change: never run `openspec new change` or `/opsx:propose` yourself. The user runs the propose command you print.
+Until the user commands otherwise, write nothing outside `.opsx/plans/`, `.opsx/questions/`, the spike worktrees, the plan pages folder and the plan window's `/fork` state (the one exception: `plan.sh new` adds `.opsx/plans/` and `questions.sh` adds `.opsx/questions/` to the repository `.gitignore`, once each). Do not edit specs, design.md, proposal.md, tickets or memory, and do not create an OpenSpec change: never run `openspec new change` or `/opsx:propose` yourself. The user runs the propose command you print.

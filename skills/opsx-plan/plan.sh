@@ -2,6 +2,9 @@
 # plan.sh — deterministic parts of /opsx-plan.
 #
 #   plan.sh new <name> --source <source> [--budget N] [--rounds N] [--max-spikes N] [--repo <dir>]
+#   plan.sh name <name> --source <source> [--repo <dir>]
+#   plan.sh window <plan> [--open [--cli c] [--model m] [--parent-model m] [--brief-only]] [--repo <dir>]   (brief on stdin)
+#   plan.sh note <plan> <key> (text on stdin) | evidence <plan> <run>:<qid> <path> <line> <excerpt> | page <plan>
 #   plan.sh open|status|budget|conformance|ready <plan> [--repo <dir>]
 #   plan.sh link <plan> <run-id> | charge <plan> <n> | fits <plan> <n> [--repo <dir>]
 #   plan.sh estimate settle|challenge --questions N [--rounds R]
@@ -26,6 +29,38 @@
 #             gets -2, -3, ...; the same name with the same source is refused
 #             (use /opsx-plan <name> --continue). Defaults: budget 40, rounds 2,
 #             max-spikes 3. Exit 2 for an unsafe name.
+# name        prints the name `new` would give followed by `new`, or by `exists`
+#             when a plan of that source already holds it. Writes nothing.
+# window      the plan's own tmux window (the only command that runs tmux). It
+#             looks up a live window tagged @opsx_plan=<plan> and
+#             @opsx_plan_repo=<checkout> (never by name), selects it and prints
+#             `window <id> plan <plan> reused` (`here` when called from inside
+#             it). With none: exit 1, or with --open read the brief on stdin, run
+#             fork.sh open --window --write --cwd <checkout> (a native fork of the
+#             conversation where the CLI can, else the brief), name the window
+#             plan-<plan>, tag it and print `window <id> plan <plan> opened`.
+#             Exit 3, naming --here, without tmux (no $TMUX, also not in the
+#             process chain, or no tmux binary). fork.sh is $OPSX_FORK_SH, else
+#             ../fork/fork.sh, else fork.sh on PATH.
+# note        saves prose for the plan page (stdin, sanitized like answer) as
+#             notes/<key>.md. Keys: summary, scope-in, scope-out, risks, G1,
+#             C<n>, <run>:<qid>, spike:<id>; exit 2 for any other.
+# evidence    records cited evidence for a question or decision of a linked run
+#             in evidence.tsv, only when questions.sh cite accepts it (exit 1
+#             otherwise).
+# page        renders the plan page with plan-page.py from the plan's files and
+#             publishes it: the plan's folder in
+#             ${XDG_STATE_HOME:-~/.local/state}/tmux-opsx/plans/<project>/ is
+#             rebuilt in a temp dir and swapped in (no stale file survives), the
+#             index of plans is rebuilt from every folder's .meta, and
+#             expose.sh up --dir <that dir> --name plans --project <project>
+#             --hide '*.sha256' --csp <policy> publishes it (the page uses
+#             /explain's design, read from ../explain/SKILL.md's template block,
+#             and explain's CSP without the Mermaid file) (expose.sh is
+#             $OPSX_EXPOSE_SH when set, else ../expose/expose.sh, else on PATH).
+#             The last line is the page URL <base>/<plan>/, or, when expose is
+#             missing, not configured or fails, `# local only` and the page's
+#             file path. No other command renders or publishes.
 # open        prints the plan file path; exit 1 when the plan does not exist.
 # status      prints the plan: name, source, file, budget line, linked runs,
 #             spikes, criteria, not-covered items, out-of-scope items, ready.
@@ -119,7 +154,8 @@
 #             removed by path and pruned, so the spike can still be closed.
 #
 # Exit status: 0 ok, 1 check failed (fits, ready, open, continue on a missing
-# plan), 2 usage or input error.
+# plan, window with no window and no --open, evidence that does not cite),
+# 2 usage or input error, 3 window outside tmux (use --here).
 
 # A && B || die is the intended guard idiom here.
 # shellcheck disable=SC2015
@@ -127,7 +163,7 @@ set -euo pipefail
 
 die() { printf 'plan: %s\n' "$*" >&2; exit 2; }
 fail() { printf 'plan: %s\n' "$*" >&2; exit 1; }
-usage() { sed -n '3,13p' "$0" | sed 's/^# \{0,1\}//'; exit "${1:-0}"; }
+usage() { sed -n '3,16p' "$0" | sed 's/^# \{0,1\}//'; exit "${1:-0}"; }
 help() { awk 'NR>1 && /^#/ { sub(/^# ?/,""); print; next } NR>1 { exit }' "$0"; exit 0; }
 
 NAME_RE='^[A-Za-z0-9-]{1,30}$'
@@ -299,6 +335,49 @@ skeleton() {
   done
 }
 
+# free_name <name> <source>: sets FN_NAME to the name `new` gives and FN_STATE
+# to `new`, or to `exists` when a plan of that source already holds the name.
+# Writes nothing.
+FN_NAME=""; FN_STATE=""
+free_name() {
+  local name=$1 source=$2 base cand n=1 have
+  safe_dir "$ROOT/.opsx"; safe_dir "$ROOT/.opsx/plans"
+  base=$ROOT/.opsx/plans; cand=$name
+  while :; do
+    safe_dir "$base/$cand"
+    if [ -f "$base/$cand/meta" ]; then
+      have=$(meta_get "$base/$cand" source)
+      if [ "$have" = "$source" ]; then FN_NAME=$cand; FN_STATE=exists; return 0; fi
+    elif [ ! -e "$base/$cand" ] && [ ! -e "$base/$cand.md" ]; then
+      FN_NAME=$cand; FN_STATE=new; return 0
+    fi
+    n=$((n + 1))
+    cand=$name-$n
+    [[ $cand =~ $NAME_RE ]] || die "no free name for '$name' within 30 characters; pass a shorter name."
+  done
+}
+
+# name <name> --source <source>: the name `new` would give, and new|exists.
+cmd_name() {
+  split_args "$@"; set -- "${ARGS[@]+"${ARGS[@]}"}"
+  local name="" source=""
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --source) [ $# -ge 2 ] || die "--source needs a value."; source=$2; shift 2 ;;
+      -h|--help) help ;;
+      -*) die "name: unknown option $1" ;;
+      *) [ -z "$name" ] || die "name: one name only."; name=$1; shift ;;
+    esac
+  done
+  [[ $name =~ $NAME_RE ]] || die "invalid plan name '$name' (use [A-Za-z0-9-], 1-30 characters)."
+  source=$(one_line "$source")
+  [ -n "$source" ] || die "name: --source is required."
+  [ "${#source}" -le 300 ] || source=${source:0:300}
+  root
+  free_name "$name" "$source"
+  printf '%s %s\n' "$FN_NAME" "$FN_STATE"
+}
+
 cmd_new() {
   split_args "$@"; set -- "${ARGS[@]+"${ARGS[@]}"}"
   local name="" source="" budget=40 rounds=2 maxs=3
@@ -321,22 +400,12 @@ cmd_new() {
   is_uint "$rounds" && [ "$rounds" -le 10 ] || die "--rounds must be 0-10."
   is_uint "$maxs" && [ "$maxs" -le 20 ] || die "--max-spikes must be 0-20."
   root
-  safe_dir "$ROOT/.opsx"; safe_dir "$ROOT/.opsx/plans"
-  local base=$ROOT/.opsx/plans cand=$name n=1 have
-  while :; do
-    safe_dir "$base/$cand"
-    if [ -f "$base/$cand/meta" ]; then
-      have=$(meta_get "$base/$cand" source)
-      if [ "$have" = "$source" ]; then
-        fail "plan '$cand' already exists for source $source; resume it with /opsx-plan $cand --continue."
-      fi
-    elif [ ! -e "$base/$cand" ] && [ ! -e "$base/$cand.md" ]; then
-      break
-    fi
-    n=$((n + 1))
-    cand=$name-$n
-    [[ $cand =~ $NAME_RE ]] || die "no free name for '$name' within 30 characters; pass a shorter name."
-  done
+  local base=$ROOT/.opsx/plans cand
+  free_name "$name" "$source"
+  cand=$FN_NAME
+  if [ "$FN_STATE" = exists ]; then
+    fail "plan '$cand' already exists for source $source; resume it with /opsx-plan $cand --continue."
+  fi
   mkdir -p "$base/$cand/answers" "$base/$cand/spikes" || die "cannot create $base/$cand"
   : > "$base/$cand/runs"; : > "$base/$cand/charges"; : > "$base/$cand/uncovered.tsv"
   : > "$base/$cand/criteria.tsv"; : > "$base/$cand/cover.tsv"; : > "$base/$cand/attacks.tsv"
@@ -677,6 +746,227 @@ cmd_ready() {
   plan_dir "$1"
   if ready_check; then printf 'ready\n'; exit 0; fi
   exit 1
+}
+
+# ---------------------------------------------------------------------------
+# plan window (the only command that runs tmux)
+
+# recover_env_var <name>: the variable from the process chain (some CLIs strip
+# $TMUX / $TMUX_PANE from the shells they spawn), as fork.sh does.
+recover_env_var() {
+  local name=$1 pid=$$ i=0 val
+  while [ "$pid" -gt 1 ] && [ "$i" -lt 30 ]; do
+    if [ -r "/proc/$pid/environ" ]; then
+      val=$({ tr '\0' '\n' < "/proc/$pid/environ"; } 2>/dev/null \
+            | awk -v n="$name" 'index($0, n "=") == 1 { print substr($0, length(n) + 2); exit }')
+      if [ -n "$val" ]; then printf '%s' "$val"; return 0; fi
+    fi
+    pid=$(ps -o ppid= -p "$pid" 2>/dev/null | tr -d ' ')
+    [ -n "$pid" ] || break
+    i=$((i + 1))
+  done
+  return 1
+}
+
+NO_TMUX_MSG="the plan runs in its own tmux window, and this session is not in tmux; run /opsx-plan with --here to plan in this conversation instead."
+# need_tmux: exit 3 (naming --here) unless a tmux server is reachable.
+need_tmux() {
+  local v
+  command -v tmux >/dev/null 2>&1 || { printf 'plan: no tmux on PATH: %s\n' "$NO_TMUX_MSG" >&2; exit 3; }
+  if [ -z "${TMUX:-}" ] && v=$(recover_env_var TMUX); then export TMUX=$v; fi
+  if [ -z "${TMUX_PANE:-}" ] && v=$(recover_env_var TMUX_PANE); then export TMUX_PANE=$v; fi
+  [ -n "${TMUX:-}" ] || { printf 'plan: not in tmux: %s\n' "$NO_TMUX_MSG" >&2; exit 3; }
+  tmux display-message -p '#{pid}' >/dev/null 2>&1 \
+    || { printf 'plan: the tmux server of TMUX=%s does not answer: %s\n' "$TMUX" "$NO_TMUX_MSG" >&2; exit 3; }
+}
+
+# plan_window <plan>: the window id tagged for this plan and checkout, or empty.
+plan_window() {
+  tmux list-windows -a -F "#{window_id}	#{@opsx_plan}	#{@opsx_plan_repo}" 2>/dev/null \
+    | awk -F'\t' -v n="$1" -v r="$ROOT" '$2 == n && $3 == r { print $1; exit }'
+}
+
+find_fork() {
+  if [ -n "${OPSX_FORK_SH:-}" ]; then [ -f "$OPSX_FORK_SH" ] && printf '%s' "$OPSX_FORK_SH"; return 0; fi
+  if [ -f "$HERE/../fork/fork.sh" ]; then (cd -- "$HERE/../fork" && printf '%s/fork.sh' "$(pwd -P)"); return 0; fi
+  command -v fork.sh 2>/dev/null || true
+}
+
+cmd_window() {
+  split_args "$@"; set -- "${ARGS[@]+"${ARGS[@]}"}"
+  local name="" open=0 fargs=()
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --open) open=1; shift ;;
+      --cli|--model|--parent-model)
+        [ $# -ge 2 ] || die "$1 needs a value."
+        case "$2" in ''|-*|*[[:space:]]*) die "$1: invalid value." ;; esac
+        fargs+=("$1" "$2"); shift 2 ;;
+      --brief-only) fargs+=("$1"); shift ;;
+      -h|--help) help ;;
+      -*) die "window: unknown option $1" ;;
+      *) [ -z "$name" ] || die "window: one plan only."; name=$1; shift ;;
+    esac
+  done
+  [[ $name =~ $NAME_RE ]] || die "invalid plan name '$name' (use [A-Za-z0-9-], 1-30 characters)."
+  root
+  need_tmux
+  local win here=""
+  win=$(plan_window "$name")
+  if [ -n "$win" ]; then
+    [ -n "${TMUX_PANE:-}" ] && here=$(tmux display-message -p -t "$TMUX_PANE" '#{window_id}' 2>/dev/null || true)
+    if [ "$here" = "$win" ]; then
+      printf 'window %s plan %s here\n' "$win" "$name"; return 0
+    fi
+    tmux switch-client -t "$win" >/dev/null 2>&1 || true
+    tmux select-window -t "$win" >/dev/null 2>&1 || true
+    printf 'window %s plan %s reused\n' "$win" "$name"
+    return 0
+  fi
+  [ "$open" -eq 1 ] || { printf 'plan: no window for plan %s\n' "$name" >&2; exit 1; }
+  [ -t 0 ] && die "window --open: pipe the brief on stdin."
+  local fork out rc pane
+  fork=$(find_fork)
+  [ -n "$fork" ] || die "fork.sh not found (install /fork); it opens the plan window."
+  out=$(cd -- "$ROOT" && bash "$fork" open --window --write --cwd "$ROOT" "${fargs[@]+"${fargs[@]}"}" 2>&1); rc=$?
+  if [ "$rc" -ne 0 ]; then printf '%s\n' "$out" >&2; die "fork.sh open failed (exit $rc); no plan window was opened."; fi
+  pane=$(printf '%s\n' "$out" | awk '/^fork [0-9]+ pane %/ { print $4; exit }')
+  [ -n "$pane" ] || { printf '%s\n' "$out" >&2; die "fork.sh open printed no pane."; }
+  win=$(tmux display-message -p -t "$pane" '#{window_id}' 2>/dev/null) || die "the plan window's pane $pane is gone."
+  tmux rename-window -t "$win" "plan-$name" >/dev/null 2>&1 || true
+  tmux set-option -w -t "$win" @opsx_plan "$name" >/dev/null 2>&1 \
+    && tmux set-option -w -t "$win" @opsx_plan_repo "$ROOT" >/dev/null 2>&1 \
+    || die "could not tag window $win for plan $name."
+  printf '%s\n' "$out"
+  printf 'window %s plan %s opened\n' "$win" "$name"
+}
+
+# ---------------------------------------------------------------------------
+# plan page: notes, evidence, render and publish (no tmux)
+
+NOTE_RE='^(summary|scope-in|scope-out|risks|G1|C[1-9][0-9]{0,3}|[0-9]{8}-[0-9]{6}-[a-z0-9]{4}:Q[1-9][0-9]{0,3}|spike:[A-Za-z0-9-]{1,20})$'
+QKEY_RE='^([0-9]{8}-[0-9]{6}-[a-z0-9]{4}):Q[1-9][0-9]{0,3}$'
+# The page design is /explain's: plan-page.py reads the template block of
+# explain's SKILL.md (one source of truth) next to this skill.
+PAGE_TEMPLATE=$HERE/../explain/SKILL.md
+
+cmd_note() {
+  split_args "$@"; set -- "${ARGS[@]+"${ARGS[@]}"}"
+  [ $# -eq 2 ] || die "usage: plan.sh note <plan> <key>   (text on stdin)"
+  [[ $2 =~ $NOTE_RE ]] || die "invalid note key '$2' (summary, scope-in, scope-out, risks, G1, C<n>, <run>:<qid>, spike:<id>)."
+  plan_dir "$1"
+  read_stdin_text
+  safe_dir "$PD/notes"; mkdir -p "$PD/notes"
+  local f=$PD/notes/${2//:/.}.md
+  [ ! -L "$f" ] || die "$f is a symlink."
+  cp "$TMPF" "$f"
+  printf '%s\n' "${f#"$ROOT"/}"
+}
+
+cmd_evidence() {
+  split_args "$@"; set -- "${ARGS[@]+"${ARGS[@]}"}"
+  [ $# -eq 5 ] || die "usage: plan.sh evidence <plan> <run>:<qid> <path> <line> <excerpt>"
+  [[ $2 =~ $QKEY_RE ]] || die "invalid evidence key '$2' (use <run>:<qid>)."
+  local run=${BASH_REMATCH[1]} path line excerpt rc=0
+  is_uint "$4" || die "evidence: <line> must be a number."
+  path=$(one_line "$3"); excerpt=$(one_line "$5"); line=$4
+  [ -n "$path" ] && [ -n "$excerpt" ] || die "evidence: a path and an excerpt are required."
+  plan_dir "$1"
+  grep -qxF "$run" "$PD/runs" || die "run $run is not linked to plan $1 (plan.sh link first)."
+  bash "$QS" cite --repo "$ROOT" -- "$3" "$4" "$5" >/dev/null 2>&1 || rc=$?
+  [ "$rc" -eq 0 ] || fail "evidence not recorded: questions.sh cite refused it (exit $rc)."
+  [ ! -L "$PD/evidence.tsv" ] || die "$PD/evidence.tsv is a symlink."
+  printf '%s\t%s\t%s\t%s\n' "$2" "${path:0:300}" "$line" "${excerpt:0:500}" >> "$PD/evidence.tsv"
+}
+
+pages_root() { printf '%s/tmux-opsx/plans/%s' "${XDG_STATE_HOME:-$HOME/.local/state}" "$(project_name)"; }
+
+EXPOSE=""
+find_expose() {
+  EXPOSE=""
+  if [ -n "${OPSX_EXPOSE_SH:-}" ]; then
+    [ -x "$OPSX_EXPOSE_SH" ] && EXPOSE=$OPSX_EXPOSE_SH
+    return 0
+  fi
+  if [ -x "$HERE/../expose/expose.sh" ]; then
+    EXPOSE=$(cd -- "$HERE/../expose" && pwd)/expose.sh
+  elif command -v expose.sh >/dev/null 2>&1; then
+    EXPOSE=$(command -v expose.sh)
+  fi
+}
+
+cmd_page() {
+  split_args "$@"; set -- "${ARGS[@]+"${ARGS[@]}"}"
+  [ $# -eq 1 ] || die "usage: plan.sh page <plan>"
+  local name=$1
+  plan_dir "$name"
+  command -v python3 >/dev/null 2>&1 || die "python3 is required to render the plan page."
+  [ -f "$HERE/plan-page.py" ] || die "plan-page.py not found next to plan.sh."
+  [ -f "$PAGE_TEMPLATE" ] || die "the plan page uses /explain's page template ($PAGE_TEMPLATE); install /explain (install.sh without --skip-explain)."
+  local csp proj m
+  csp=$(python3 -I "$HERE/plan-page.py" csp) || die "plan-page.py csp failed."
+  m=$(main_checkout "$ROOT"); [ -n "$m" ] || m=$ROOT
+  proj=$(basename -- "$m")
+  compute_budget
+  SCRATCH=$(mktemp -d 2>/dev/null || mktemp -d -t opsxpage) || die "could not create a temp directory."
+  local data=$SCRATCH run
+  conformance_lines > "$data/conformance.tsv"
+  printf 'budget=%s\nused=%s\nleft=%s\n' "$B_BUDGET" "$B_USED" "$B_LEFT" > "$data/budget"
+  if ready_check > "$data/ready.b"; then printf 'ready\n' > "$data/ready"; else printf 'not ready\n' > "$data/ready"; fi
+  cat "$data/ready.b" >> "$data/ready"
+  while IFS= read -r run; do
+    [[ $run =~ $RUN_RE ]] || continue
+    safe_dir "$ROOT/.opsx/questions/$run"
+    bash "$QS" status "$run" --repo "$ROOT" > "$data/$run.status" 2>/dev/null || die "questions.sh status $run failed."
+    [ ! -L "$ROOT/.opsx/questions/$run/questions.tsv" ] && cp "$ROOT/.opsx/questions/$run/questions.tsv" "$data/$run.questions.tsv" 2>/dev/null || true
+    awk -F= '$1 == "mode" { sub(/^[^=]*=/, ""); print; exit }' "$ROOT/.opsx/questions/$run/meta" > "$data/$run.mode" 2>/dev/null || true
+  done < "$PD/runs"
+
+  local pr new old
+  pr=$(pages_root)
+  ( umask 077; mkdir -p "$pr" ) || die "cannot create $pr"
+  safe_dir "$pr"; chmod 700 "$pr" 2>/dev/null || true
+  ( umask 077; : >> "$pr/.lock" ) && exec 9>>"$pr/.lock" || die "cannot open $pr/.lock"
+  if command -v flock >/dev/null 2>&1; then flock -w 60 9 || die "another render holds $pr/.lock"; fi
+  new=$(mktemp -d "$pr/.$name.new.XXXXXX") || die "cannot create a directory in $pr"
+  if ! (umask 077; python3 -I "$HERE/plan-page.py" render --plan-dir "$PD" --data "$data" --out "$new" --name "$name" --template "$PAGE_TEMPLATE"); then
+    rm -rf -- "$new"; die "plan-page.py could not render plan $name."
+  fi
+  chmod 700 "$new"
+  old=""
+  if [ -e "$pr/$name" ] || [ -L "$pr/$name" ]; then
+    old=$pr/.$name.old.$$
+    mv -f -- "$pr/$name" "$old" || { rm -rf -- "$new"; die "cannot replace $pr/$name"; }
+  fi
+  mv -- "$new" "$pr/$name" || die "cannot move the new page into $pr/$name"
+  [ -z "$old" ] || rm -rf -- "$old"
+  # Leftovers of an earlier render that died half-way.
+  rm -rf -- "$pr/.$name.new."* "$pr/.$name.old."* 2>/dev/null || true
+  (umask 077; python3 -I "$HERE/plan-page.py" index --root "$pr" --template "$PAGE_TEMPLATE" --project "$proj") || die "plan-page.py could not rebuild the index of $pr."
+  exec 9>&-
+
+  local file=$pr/$name/index.html out rc url
+  printf '# pages: %s\n' "$pr"
+  find_expose
+  if [ -z "$EXPOSE" ]; then
+    printf '# local only: expose is not configured, nothing serves this file; run install.sh --expose-domain <domain> to open it on other devices\n'
+    printf '%s\n' "$file"; return 0
+  fi
+  rc=0
+  out=$(cd -- "$ROOT" && OPSX_EXPOSE_NO_COPY=1 "$EXPOSE" up --dir "$pr" --name plans --project "$proj" \
+        --hide '*.sha256' --csp "$csp" 2>&1 </dev/null) || rc=$?
+  url=$(printf '%s\n' "$out" | sed -e 's/\x1b]8;;[^\x07\x1b]*\(\x07\|\x1b\\\)//g' | awk 'NF { l = $0 } END { print l }')
+  if [ "$rc" -eq 0 ] && [[ "$url" == http*://* ]]; then
+    printf '# index: %s/\n' "${url%/}"
+    printf '%s/%s/\n' "${url%/}" "$name"
+    return 0
+  fi
+  if [ "$rc" -eq 3 ]; then
+    printf '# local only: expose is not configured, nothing serves this file; run install.sh --expose-domain <domain> to open it on other devices\n'
+  else
+    printf '# local only: expose.sh up failed (exit %s): %s\n' "$rc" "$(one_line "${url:-no output}")"
+  fi
+  printf '%s\n' "$file"
 }
 
 # ---------------------------------------------------------------------------
@@ -1292,6 +1582,11 @@ case "$cmd" in
 esac
 case "$cmd" in
   new)         cmd_new "$@" ;;
+  name)        cmd_name "$@" ;;
+  window)      cmd_window "$@" ;;
+  note)        cmd_note "$@" ;;
+  evidence)    cmd_evidence "$@" ;;
+  page)        cmd_page "$@" ;;
   open)        cmd_open "$@" ;;
   status)      cmd_status "$@" ;;
   link)        cmd_link "$@" ;;

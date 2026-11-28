@@ -84,9 +84,9 @@
 #                                   -> ~/.gemini/agents/opsx-researcher.md (read and web tools only)
 #   8g. /opsx-plan unless --skip-plan:
 #                                   -> ~/.claude/skills/opsx-plan/  (and the other five skill
-#                                      dirs; plan.sh, spike-guard.sh, spike-sandbox.py; plans live in each repo's
+#                                      dirs; plan.sh, plan-page.py, spike-guard.sh, spike-sandbox.py; plans live in each repo's
 #                                      git-ignored .opsx/plans/, spike worktrees in
-#                                      ~/.local/state/tmux-opsx/spikes/, never touched here)
+#                                      ~/.local/state/tmux-opsx/spikes/, plan pages in ~/.local/state/tmux-opsx/plans/, never touched here)
 #      + ops-spike (one approved proof of concept per spike, model: claude.spike)
 #                                   -> ~/.claude/agents/opsx-spike.md (a PreToolUse hook runs
 #                                      opsx-plan/spike-guard.sh on Write, Edit and Bash)
@@ -690,7 +690,7 @@ OPENCODE_INIT_SKILLS_DIR=$OPENCODE_CONFIG_DIR/skills/opsx-init
 GEMINI_INIT_SKILLS_DIR=$GEMINI_HOME_DIR/skills/opsx-init
 # /opsx-answer, /opsx-challenge, /opsx-settle and their shared opsx-questions folder.
 QUESTIONS_SKILLS="opsx-questions opsx-answer opsx-challenge opsx-settle"
-PLAN_SKILL_FILES="SKILL.md plan.sh spike-guard.sh spike-sandbox.py"
+PLAN_SKILL_FILES="SKILL.md plan.sh plan-page.py spike-guard.sh spike-sandbox.py"
 # The launcher marks itself with this line; uninstall removes only marked files.
 OPSX_LAUNCHER_MARK='# tmux-opsx launcher'
 CODEX_AGENTS_MD=$CODEX_HOME_DIR/AGENTS.md
@@ -2816,7 +2816,7 @@ if [ "$UNINSTALL" -eq 1 ]; then
     if [ -e "$f" ]; then rm -f "$f" && ok "removed $(tilde "$f") (ops-researcher)"; fi
   done
   # /opsx-plan: the skill folders and every ops-spike agent file; each repo's
-  # .opsx/plans/ and ~/.local/state/tmux-opsx/spikes/ are kept.
+  # .opsx/plans/, ~/.local/state/tmux-opsx/spikes/ and the plan pages in ~/.local/state/tmux-opsx/plans/ are kept.
   while IFS= read -r qroot; do
     if [ -e "$qroot/opsx-plan" ]; then rm -rf "${qroot:?}/opsx-plan" && ok "removed $(tilde "$qroot/opsx-plan")"; fi
   done < <(questions_skill_roots)
@@ -3368,7 +3368,8 @@ else
     ok "/opsx-plan -> $(tilde "$qroot/opsx-plan") ($(tilde "$qroot"))"
   done < <(questions_skill_roots)
   [ "$SKIP_QUESTIONS" -eq 0 ] || warn "/opsx-plan uses questions.sh and ops-researcher, which --skip-questions left out"
-  note "plans go to <repo>/.opsx/plans/ (git-ignored); spikes run in ~/.local/state/tmux-opsx/spikes/ after your approval"
+  [ "$SKIP_EXPLAIN" -eq 0 ] || warn "/opsx-plan's plan page uses /explain's page template, which --skip-explain left out (plan.sh page refuses without it)"
+  note "plans go to <repo>/.opsx/plans/ (git-ignored), plan pages to ~/.local/state/tmux-opsx/plans/ (published through /expose when configured); spikes run in ~/.local/state/tmux-opsx/spikes/ after your approval"
 fi
 info ""
 
