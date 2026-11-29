@@ -428,7 +428,17 @@ start_listen() {
   OPSX_NOTIFY_POLL=1 OPSX_NOTIFY_LISTEN_BACKOFF=1 OPSX_NOTIFY_LISTEN_BACKOFF_MAX=2 OPSX_NOTIFY_GRACE=0 \
     setsid bash "$N" listen </dev/null >"$SP/listen.out" 2>&1 & LPID=$!
 }
-stop_listen() { [ -z "$LPID" ] || { kill -- -"$LPID" 2>/dev/null; kill "$LPID" 2>/dev/null; wait "$LPID" 2>/dev/null; }; LPID=""; }
+# stop_listen: TERM, then KILL after 5 s (a TERM that lands mid-fork can be
+# lost by bash; systemd escalates the same way when it stops the unit).
+stop_listen() {
+  local i
+  [ -n "$LPID" ] || return 0
+  kill -- -"$LPID" 2>/dev/null; kill "$LPID" 2>/dev/null
+  # (a child that exited stays a zombie until wait: check its state, not kill -0)
+  for i in $(seq 1 50); do ps -o stat= -p "$LPID" 2>/dev/null | grep -qv '^Z' || break; sleep 0.1; done
+  kill -9 -- -"$LPID" 2>/dev/null; kill -9 "$LPID" 2>/dev/null
+  wait "$LPID" 2>/dev/null; LPID=""
+}
 # until_gone <delivery-id> <secs>: the listener dropped the delivery file.
 until_gone() { local i; for i in $(seq 1 $(( $2 * 10 ))); do [ ! -e "$DDIR/$1" ] && return 0; sleep 0.1; done; return 1; }
 n_info() { msgs_with "already answered or expired"; }

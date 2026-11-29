@@ -1965,11 +1965,11 @@ notify_remove_listen_unit() {
 
 # Hook command for one event: the installed helper, quoted only when needed.
 notify_hook_cmd() {
-  local p=$PREFIX/skills/opsx-run/opsx-notify.sh
-  if [[ "$p" =~ ^[A-Za-z0-9_./~+-]+$ ]]; then
-    printf '%s hook %s' "$p" "$1"
+  local hp=$PREFIX/skills/opsx-run/opsx-notify.sh
+  if [[ "$hp" =~ ^[A-Za-z0-9_./~+-]+$ ]]; then
+    printf '%s hook %s' "$hp" "$1"
   else
-    printf '"%s" hook %s' "$(json_escape "$p")" "$1"
+    printf '"%s" hook %s' "$(json_escape "$hp")" "$1"
   fi
 }
 
