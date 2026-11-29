@@ -104,11 +104,12 @@
 # note      records (or clears) an open question as an ask= line in the state,
 #           and sends it as a decision push through opsx-notify.sh (next to
 #           opsx-window.sh, or $OPSX_NOTIFY) when notify is configured; a push
-#           failure never fails note. --option <label> (1-3 times) offers fixed
-#           answers: the push gets one answer button per option, and a tap
-#           types that label into the PR window, pr-<n> or the change window
-#           tagged @opsx_pr=<n> (opsx-notify.sh listen). More
-#           than 3 options fail before anything is recorded or sent.
+#           failure never fails note. The OpenBot relay agent asks the user
+#           the question in the OpenBot app; the answer (an offered option or
+#           typed text) is typed into the PR window, pr-<n> or the change
+#           window tagged @opsx_pr=<n> (opsx-notify.sh listen). --option
+#           <label> (1-3 times) offers fixed answers; more than 3 options fail
+#           before anything is recorded or sent.
 # prompt    prints the generated window prompt (for inspection); the loop is
 #           chosen like start's (--agent-cli, else the PR window's CLI, else claude).
 # list      one line per PR with a state file: repo pr window-status last-event
@@ -1534,9 +1535,10 @@ $(fix_round_text "$cli" "$W" "$M")
 Ask in this window, run \`$W mark $M ask\`, record it with \`$SELF note $PR "<question>" --repo $REPO\`,
 keep the PR loop running (other events still get handled), and act on that decision only after the
 user answers (then \`$SELF note $PR --clear --repo $REPO\`).
-When the question has 2 or 3 fixed answers, pass each one with \`--option\` so the phone push gets answer
-buttons, e.g. \`$SELF note $PR "rebase onto main or develop?" --option main --option develop --repo $REPO\`.
-A line typed into this window that is exactly one of those option labels is the user's answer (a tapped button).
+When the question has 2 or 3 fixed answers, pass each one with \`--option\` so the phone question offers
+them as choices, e.g. \`$SELF note $PR "rebase onto main or develop?" --option main --option develop --repo $REPO\`.
+A line typed into this window after the question comes from the phone: exactly one of those option labels is the user's answer,
+and any other line is the user's own words for the question.
 Ask when:
 - a conflict where both sides changed behaviour, not just neighbouring lines;
 - a comment asks for a scope or design change, a new dependency, or disabling or deleting tests;
@@ -2050,11 +2052,11 @@ notify_question() {
   [ -n "$label" ] || label=pr-$PR
   args=(send)
   [ -z "$win" ] || args+=(--window "$win")
-  if [ "${#OPTIONS[@]}" -gt 0 ]; then
-    local o
-    args+=(--pr "$PR" --repo "$SLUG")
-    for o in "${OPTIONS[@]}"; do args+=(--option "$o"); done
-  fi
+  # --pr/--repo always: a note without options still gets a nonce, so a
+  # typed answer from the phone can reach the PR window.
+  args+=(--pr "$PR" --repo "$SLUG")
+  local o
+  for o in "${OPTIONS[@]+"${OPTIONS[@]}"}"; do args+=(--option "$o"); done
   args+=(decision "$label" "$label: needs a decision" "$1")
   bash "$n" "${args[@]}" </dev/null >/dev/null 2>&1 || true
 }

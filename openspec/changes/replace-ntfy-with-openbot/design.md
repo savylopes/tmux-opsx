@@ -142,6 +142,31 @@ Rollback: check out the previous commit and rerun `install.sh --expose-domain <d
 
 ## Open Questions
 
-- Does the OpenBot app question UI accept typed text when a question has options? The API says "an answer that matches no label is sent to the agent as typed text", but that describes the script path. If the app does not, the template asks one free-text question that lists the options (D3). Check this in task 1.1.
-- Is the headless server's userData `~/.config/OpenBot` when installed with `--user $USER`? The docs show that path only for the desktop app. Check in task 1.1; `OPENBOT_AUTOMATION_DIR` covers a different path.
-- What is the key sequence for Claude Code's "type something" entry in `AskUserQuestion`? Pin it in `menu-keys`; if it is unreliable, D4 refuses Claude free text.
+- Does the OpenBot app question UI accept typed text when a question has options? The API says "an answer that matches no label is sent to the agent as typed text", but that describes the script path. If the app does not, the template asks one free-text question that lists the options (D3). Check this in task 1.1. *Until then:* `OPENBOT_QUESTION_MODE=typed` in `openbot.env` switches the D3 template to one typed question that lists the options, with no code change; the default stays `choices`.
+- Is the headless server's userData `~/.config/OpenBot` when installed with `--user $USER`? The docs show that path only for the desktop app. Check in task 1.1; `OPENBOT_AUTOMATION_DIR` covers a different path. *Evidence so far:* OpenBot's `docs/docker.md` puts the database and logs of a server in `/data/.config/OpenBot` with `/data` as the service user's home, so `~/.config/OpenBot` of the service user is likely; not verified on a live install.
+- What is the key sequence for Claude Code's "type something" entry in `AskUserQuestion`? Pin it in `menu-keys`; if it is unreliable, D4 refuses Claude free text. *Answered (task 1.2):* see the findings below.
+
+## Findings
+
+### Task 1.0: the pinned OpenBot installer (2026-11-29)
+
+- Pin: `OPENBOT_INSTALLER_COMMIT=72fee0a57e734e783a104d2c339c55c589ff8761` (tag `v0.81.2`, the newest tag; `main` was at `06cc97d9`). `https://raw.githubusercontent.com/nightly-labs/openbot/<commit>/scripts/install-server.sh` has sha256 `cc82e857422874945609d89425ee7af82446b6d1c8211beebb9221e52437bab0` (the raw URL and the git blob match).
+- The script (155 lines, read in full) needs Linux, root (`id -u` 0), `/run/systemd/system` and `apt-get`; it warns but continues on anything but Ubuntu 24.04; x86_64 and aarch64 only. It installs `curl` and `openssl` with apt when missing.
+- Flags: `--user <name>` (the user that runs OpenBot and its agents; default the installed one, else `openbot`, created with home `/var/lib/<name>`), `--auth-api-url <origin>`, `--display-size <W>x<H>` (640x480 to 2576x2576, default 1280x800), `--name <name>` (only with a claim). A one-time claim comes as a line `OPENBOT_CLAIM=<claim>` on stdin, never as an argument. A reinstall keeps the user and refuses another `--user`; it refuses an older release.
+- What it downloads: `releases/latest/download/latest-linux.yml` (or `-arm64`), then the AppImage that manifest names, checked against the manifest's SHA-512 (same origin, same release). It extracts the AppImage and runs `resources/hosting/openbot-server-setup` from it. So pinning the script pins the install steps' entry point, **not the OpenBot version**: the release is always the latest. That is OpenBot's trust boundary (README).
+- After the install it prints `sudo openbot login`. `openbot status` shows `Account: <email>` once signed in; account commands run with sudo or as the service user.
+- Removal (OpenBot's `docs/self-hosted-server.md`): `sudo openbot uninstall` signs out and removes the service, units, AppArmor profile, the command and `/opt/OpenBot`; it keeps the service user's home and the keyring (`/srv/openbot-hosted`, `/srv/openbot-keyring`). The documented data removal is `sudo userdel --remove <service user> && sudo rm -rf /srv/openbot-hosted /srv/openbot-keyring`. With `--user $USER` that would delete the user's own account, so `install.sh --uninstall` prints only `sudo openbot uninstall`.
+- The phone app signs in with `openbot mobile-connect` (a QR code in the terminal), not with email.
+
+### Task 1.2: Claude Code's typed-answer entry (2026-11-29)
+
+Checked on Claude Code 2.1.332 in a private tmux server (one throwaway Haiku turn): for a single-select question with 2 options the menu shows `1. red`, `2. blue`, `3. Type something.`, then `4. Chat about this`. Sending the digit `3` alone moves the cursor into the "Type something." field (the hint changes to `ctrl+g to edit in Vim`); literal text typed next, also text that starts with a digit (`2 neither, stop here`), goes into the field; Enter submits it, and the agent received exactly that text. So `menu-keys <options+1>` is the digit `options+1`, and `menu-keys` accepts 1-4. The refusal path of D4 stays in the code for a Claude Code release that breaks this (`menu_keys` printing nothing for that entry).
+
+### Decisions taken while applying
+
+- One delivery file per open delivery in `~/.local/state/tmux-opsx/notify/deliveries/` (mode 700), because the senders are detached concurrent processes; the listener is the only process that edits an existing file. Finished pushes are recorded too, so `opsx notify status` can list them as not started; only decision deliveries are parsed for `ANSWER`.
+- A decision without a nonce (a bare `mark ask`, a permission prompt, a multi-select or 4-option Claude question) is sent as a notice that the relay agent echoes, so it never leaves an open question in the relay agent's queue.
+- The listener checks nonce liveness on every poll while a decision delivery runs (a Claude question's screen check gets a 15 s grace after sending, `OPSX_NOTIFY_GRACE`, so a menu that is not drawn yet is not taken for an answered one), and closes the pending prompt once. It picks the prompt whose text names the window, else the only open prompt (the relay agent runs one message at a time).
+- An `ANSWER` line with another nonce counts as no answer: nothing is typed and one "could not read the answer" push is sent.
+- `failed`, `interrupted` and `cancelled` deliveries are dropped without typing.
+- `install.sh` runs the ntfy cleanup on every run when anything of it is left, including `--skip-notify` runs.

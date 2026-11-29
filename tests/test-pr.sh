@@ -581,27 +581,26 @@ ok "seen keeps ask= lines" 'grep -qx "ask=rename the flag?" "$ST42"'
 P note 42 --clear >/dev/null
 ok "note --clear removes them" '! grep -q "^ask=" "$ST42"'
 
-# note -> decision push (add-mobile-notify 2.2): fake curl logs each call; the
-# notify config lives in the scratch HOME.
+# note -> decision push: a fake curl plays OpenBot's Local scripts API
+# (tests/fake-openbot-curl.sh); the notify config lives in the scratch HOME.
 export XDG_CONFIG_HOME=$SP/home/.config
-NENV=$XDG_CONFIG_HOME/tmux-opsx/notify.env; mkdir -p "${NENV%/*}"
-NC=$SP/ncalls; mkdir -p "$NC"
-cat > "$SP/fakebin/curl" <<EOF
-#!/usr/bin/env bash
-f=$NC/call-\$(date +%s%N)-\$\$
-{ printf 'ARGV: %s\n' "\$*"; prev=""; for a in "\$@"; do [ "\$prev" = -H ] && case \$a in @*) sed 's/^/HDR: /' "\${a#@}" ;; esac; prev=\$a; done; printf 'BODY:\n'; cat; } > "\$f.tmp"; mv "\$f.tmp" "\$f.call"
-printf ' %s ' "\$@" | grep -q ' -w ' && printf 200
-exit 0
-EOF
+NENV=$XDG_CONFIG_HOME/tmux-opsx/openbot.env; mkdir -p "${NENV%/*}"
+export FAKE_OB=$SP/ob; mkdir -p "$FAKE_OB"; printf '41009\n' > "$FAKE_OB/port"; printf 'tk_t\n' > "$FAKE_OB/token"
+OBA=$SP/home/.config/OpenBot/automation
+ob_files() { ( umask 077; mkdir -p "$OBA"; printf 'http://127.0.0.1:41009\n' > "$OBA/url"; printf 'Authorization: Bearer tk_t\n' > "$OBA/headers" ); }
+printf '#!/bin/sh\nexec bash "%s" "$@"\n' "$(dirname -- "$SELF")/fake-openbot-curl.sh" > "$SP/fakebin/curl"
 chmod +x "$SP/fakebin/curl"
-ncalls() { find "$NC" -name '*.call' | wc -l | tr -d ' '; }
-nbody() { sed -n '/^BODY:$/,$p' "$(find "$NC" -name '*.call' | sort | tail -n1)" | sed 1d; }
+NC=$FAKE_OB/calls; mkdir -p "$NC"
+msgcalls() { grep -l '^URL: .*/messages$' "$NC"/*.call 2>/dev/null | sort; }
+ncalls() { msgcalls | wc -l | tr -d ' '; }
+nbody() { local f; f=$(msgcalls | tail -n1); [ -n "$f" ] && sed -n '/^BODY:$/,$p' "$f" | sed 1d | jq -r .text; }
+ob_files
 out=$(P note 42 "keep theirs or ours in api.ts?"); rc=$?
-ok "note without notify.env: exit 0, ask= written, no push" '[ $rc -eq 0 ] && grep -qx "ask=keep theirs or ours in api.ts?" "$ST42" && [ "$(ncalls)" -eq 0 ]'
+ok "note without openbot.env: exit 0, ask= written, no push" '[ $rc -eq 0 ] && grep -qx "ask=keep theirs or ours in api.ts?" "$ST42" && [ "$(ncalls)" -eq 0 ]'
 P note 42 --clear >/dev/null
-printf 'NTFY_URL=https://ntfy.dev.example.com\nNTFY_TOPIC=opsx-0123456789ab\nNTFY_TOKEN=tk_t\n' > "$NENV"; chmod 600 "$NENV"
+printf 'OPENBOT_AGENT=opsx\n' > "$NENV"; chmod 600 "$NENV"
 out=$(P note 42 "keep theirs or ours in api.ts?"); rc=$?
-ok "note: one decision push whose body is the question" '[ $rc -eq 0 ] && [ "$(ncalls)" -eq 1 ] && nbody | grep -qF "keep theirs or ours in api.ts?"'
+ok "note: one relay message whose question is the note" '[ $rc -eq 0 ] && [ "$(ncalls)" -eq 1 ] && nbody | grep -qF "question: keep theirs or ours in api.ts?"'
 ok "note: records @opsx_notify_last_decision on the PR window" '[ -n "$(opt "$WIN" @opsx_notify_last_decision)" ]'
 P note 42 --clear >/dev/null
 rm -f "$NC"/*; $L set-option -wu -t "$WIN" @opsx_notify_last_decision
@@ -611,18 +610,15 @@ P note 42 "rebase onto main or develop?" >/dev/null
 sleep 5
 ok "mark ask, then note 2 s later: exactly one push, with the question" '[ "$(ncalls)" -eq 1 ] && nbody | grep -qF "rebase onto main or develop?"'
 P note 42 --clear >/dev/null
-# note --option -> answer buttons (add-notify-actions 3.3)
-printf 'NTFY_REPLY_TOPIC=opsx-0123456789ab-reply\nNTFY_REPLY_TOKEN=tk_r\n' >> "$NENV"
-nacts() { sed -n 's/^HDR: Actions: //p' "$(find "$NC" -name '*.call' | sort | tail -n1)"; }
 rm -f "$NC"/*
 out=$(P note 42 "rebase onto main or develop?" --option main --option develop); rc=$?
-ok "note --option x2: two http actions labelled main and develop, and the ask= line" '[ $rc -eq 0 ] && [ "$(ncalls)" -eq 1 ] && [ "$(nacts | jq -r "[.[] | select(.action==\"http\") | .label] | join(\",\")")" = "main,develop" ] && grep -qx "ask=rebase onto main or develop?" "$ST42"'
+ok "note --option x2: the relay message offers main | develop, and the ask= line" '[ $rc -eq 0 ] && [ "$(ncalls)" -eq 1 ] && nbody | grep -qx "options: main | develop" && grep -qx "ask=rebase onto main or develop?" "$ST42"'
 ok "note --option: the window records the PR nonce with both options" '[ "$(opt "$WIN" @opsx_notify_reply | cut -d" " -f3)" = pr ] && [ "$(opt "$WIN" @opsx_notify_reply_opts)" = "$(printf "main\ndevelop")" ] && [ "$(opt "$WIN" @opsx_notify_reply_q | sed -n 1,2p | tr "\n" " ")" = "42 o/app " ]'
 P note 42 --clear >/dev/null; rm -f "$NC"/*
 out=$(P note 42 "pick" --option a --option b --option c --option d 2>&1); rc=$?
 ok "note with 4 options: non-zero, no ask= line, no push" '[ $rc -ne 0 ] && ! grep -q "^ask=" "$ST42" && [ "$(ncalls)" -eq 0 ]'
 out=$(P note 42 "plain question?"); rc=$?
-ok "note without options: unchanged (push without http actions)" '[ $rc -eq 0 ] && [ "$(ncalls)" -eq 1 ] && ! nacts | grep -q "\"http\"" && grep -qx "ask=plain question?" "$ST42"'
+ok "note without options: a relay question with a nonce, for a typed answer" '[ $rc -eq 0 ] && [ "$(ncalls)" -eq 1 ] && ! nbody | grep -q "^options:" && [[ "$(opt "$WIN" @opsx_notify_reply | cut -d" " -f1)" =~ ^[0-9a-f]{32}$ ]] && grep -qx "ask=plain question?" "$ST42"'
 P note 42 --clear >/dev/null
 ok "prompt: note example with --option and the typed label is the answer" 'P prompt 42 | grep -q "note 42 \"rebase onto main or develop?\" --option main --option develop" && P prompt 42 | grep -q "exactly one of those option labels is the user.s answer"'
 rm -f "$NENV" "$SP/fakebin/curl"
@@ -783,9 +779,9 @@ out=$(TMUX_PANE=$ATP "$PRSH" start 47 --repo "$R" --agent-cli claude 2>/dev/null
 sleep 1
 ok "start inside add-thing: no pr-47, tags set, inline window= line, state" '[ $rc -eq 0 ] && [ -z "$(winof pr-47)" ] && [ "$(opt "$AT" @opsx_pr)" = 47 ] && [ "$(opt "$AT" @opsx_pr_repo)" = o/app ] && printf "%s\n" "$out" | grep -qx "inline window=$AT change=add-thing" && [ -f "$ST47" ]'
 ok "start inside add-thing: its pane got the /goal line" 'screen "$ATP" | grep -q "/goal PR o/app#47"'
-# 4.1 note routes the answer buttons to the change window.
-printf 'NTFY_URL=https://ntfy.dev.example.com\nNTFY_TOPIC=opsx-0123456789ab\nNTFY_TOKEN=tk_t\nNTFY_REPLY_TOPIC=opsx-0123456789ab-reply\nNTFY_REPLY_TOKEN=tk_r\n' > "$NENV"; chmod 600 "$NENV"
-printf '#!/bin/sh\ncat >/dev/null\nprintf 200\n' > "$SP/fakebin/curl"; chmod +x "$SP/fakebin/curl"
+# 4.1 note routes the phone answer to the change window.
+printf 'OPENBOT_AGENT=opsx\n' > "$NENV"; chmod 600 "$NENV"
+printf '#!/bin/sh\nexec bash "%s" "$@"\n' "$(dirname -- "$SELF")/fake-openbot-curl.sh" > "$SP/fakebin/curl"; chmod +x "$SP/fakebin/curl"
 out=$(P note 47 "rebase onto main or develop?" --option main --option develop); rc=$?
 ok "note 47 --option: the reply nonce is recorded on add-thing for its pane" '[ $rc -eq 0 ] && set -- $(opt "$AT" @opsx_notify_reply) && [ "$3" = pr ] && [ "$4" = "$ATP" ] && [ "$(opt "$AT" @opsx_notify_reply_q | sed -n 1,2p | tr "\n" " ")" = "47 o/app " ]'
 P note 47 --clear >/dev/null

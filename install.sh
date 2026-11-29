@@ -109,25 +109,33 @@
 #      password in a terminal); without either, or with OPSX_EXPOSE_NO_SUDO=1,
 #      it prints the one command to run. DNS is never changed — add a DNS-only
 #      *.<domain> record pointing at this host yourself.
-#   9b. push notifications (ntfy) unless --skip-notify:
+#   9b. push notifications (OpenBot) unless --skip-notify:
 #                                   -> opsx-notify.sh in every opsx-run skill dir (item 5)
 #                                   -> Stop, Notification (permission_prompt) and PreToolUse
 #                                      (AskUserQuestion) hooks merged into ~/.claude/settings.json
 #                                      (.bak first; replaced on a rerun, never duplicated)
-#      and, with --expose-domain, a self-hosted ntfy server:
-#                                   -> ~/.local/share/tmux-opsx/bin/ntfy (pinned release,
-#                                      sha256 checked against a hash pinned here; or $OPSX_NTFY_BIN)
-#                                   -> ~/.config/tmux-opsx/ntfy-server.yml (127.0.0.1:2586,
-#                                      base https://ntfy.<domain>, deny-all)
-#                                   -> ~/.config/tmux-opsx/tmux-opsx-ntfy.service (Linux)
-#                                   -> static route opsx-ntfy (ntfy.<domain>) in caddy.json
-#                                   -> ntfy user opsx, a random topic and a token in
-#                                      ~/.config/tmux-opsx/notify.env (mode 600)
-#                                   -> reply topic <topic>-reply, write-only user
-#                                      opsx-reply and its token (answer buttons)
+#      and, with --with-openbot or when OpenBot is already here (the openbot
+#      command, or ~/.config/OpenBot/automation):
+#                                   -> ~/.config/tmux-opsx/openbot.env (OPENBOT_AGENT=opsx,
+#                                      mode 600, no secret; kept on a rerun)
 #                                   -> ~/.config/systemd/user/tmux-opsx-notify-listen.service
 #                                      (user unit: opsx-notify.sh listen; Linux)
-#      State (auth and cache DB) lives in ~/.local/state/tmux-opsx/ntfy/, never deleted.
+#      With --with-openbot (opt-in; Linux with systemd, Ubuntu 24.04 or 26.04)
+#      it also installs the OpenBot server when `openbot` is not on PATH (or
+#      with --upgrade-openbot): OpenBot's scripts/install-server.sh from a
+#      commit pinned here, checked against a pinned sha256 (or
+#      $OPSX_OPENBOT_INSTALLER), run as `bash <file> --user <you>` directly as
+#      root, else through sudo (passwordless, or asking in a terminal), else
+#      printed. Then `openbot login` (in a terminal, else printed), the steps
+#      only the OpenBot app can do, and a reachability check. Without the flag
+#      OpenBot is never installed, signed in or run through sudo. On macOS it
+#      names the desktop app instead. An earlier ntfy setup (ntfy-server.yml,
+#      tmux-opsx-ntfy.service, the opsx-ntfy route, the ntfy binary, NTFY_* keys
+#      in notify.env) is removed on every run; the system unit's disable
+#      command and the kept ~/.local/state/tmux-opsx/ntfy/ are printed.
+#   9c. the opsx-guide skill (tmux-opsx explained to OpenBot and other agents)
+#                                   -> ~/.agents/skills/opsx-guide/ (SKILL.md, reference.md, tools.md)
+#                                   -> ~/.claude/skills/opsx-guide/
 #  10. the opsx command + /opsx-init skill
 #                                   -> ~/.local/bin/opsx  (or ~/bin when only that is on PATH)
 #                                   -> ~/.claude/skills/opsx-init/  (and the other five
@@ -172,7 +180,12 @@
 #   --restore-at-boot  Also start tmux (and the restore) at system start through
 #                      tmux-continuum's @continuum-boot (see item 11)
 #   --skip-notify      Don't install push notifications (opsx-notify.sh, the Claude Code
-#                      hooks, the ntfy server and its route); removes them on a rerun
+#                      hooks, openbot.env's listener unit); removes them on a rerun
+#   --with-openbot     Also install the OpenBot server (Linux with systemd) from its
+#                      pinned, sha256-checked install-server.sh, sign it in, and print
+#                      the app steps (see item 9b). Not with --skip-notify
+#   --upgrade-openbot  Reinstall the OpenBot server at the pinned installer (implies
+#                      --with-openbot)
 #   --expose-domain <d>  Set up /expose: publish local ports at https://<name>--<project>.<d>
 #                      (opt-in; needs $CLOUDFLARE_API_TOKEN or a prompt, see item 9).
 #                      Use a domain that serves nothing else: the login cookie
@@ -207,6 +220,8 @@ SKIP_INIT=0
 SKIP_RESTORE=0
 RESTORE_AT_BOOT=0
 SKIP_NOTIFY=0
+WITH_OPENBOT=0
+UPGRADE_OPENBOT=0
 EXPOSE_DOMAIN=""
 BACKUP=1
 UNINSTALL=0
@@ -247,6 +262,8 @@ while [ $# -gt 0 ]; do
     --skip-restore)  SKIP_RESTORE=1; shift ;;
     --restore-at-boot) RESTORE_AT_BOOT=1; shift ;;
     --skip-notify)   SKIP_NOTIFY=1; shift ;;
+    --with-openbot)  WITH_OPENBOT=1; shift ;;
+    --upgrade-openbot) WITH_OPENBOT=1; UPGRADE_OPENBOT=1; shift ;;
     --expose-domain) [ $# -ge 2 ] || die "--expose-domain needs a domain"
                      EXPOSE_DOMAIN=$2; [ -n "$EXPOSE_DOMAIN" ] || die "--expose-domain needs a domain"; shift 2 ;;
     --expose-domain=*) EXPOSE_DOMAIN=${1#--expose-domain=}; [ -n "$EXPOSE_DOMAIN" ] || die "--expose-domain needs a domain"; shift ;;
@@ -256,6 +273,11 @@ while [ $# -gt 0 ]; do
     *) die "unknown option: $1 (try --help)" ;;
   esac
 done
+
+if [ "$WITH_OPENBOT" -eq 1 ] && [ "$SKIP_NOTIFY" -eq 1 ]; then
+  printf '%serror:%s --with-openbot (or --upgrade-openbot) and --skip-notify cannot be combined: OpenBot is the phone channel of the notifications\n' "$R" "$N" >&2
+  exit 2
+fi
 
 # --expose-domain: strip a leading '*.', lowercase, then require a DNS name of
 # at least two labels. Checked here, before anything is installed.
@@ -658,6 +680,7 @@ GEMINI_LEARN_SKILLS_DIR=$GEMINI_HOME_DIR/skills/learn
 CURSOR_FORK_SKILLS_DIR=$HOME/.cursor/skills/fork
 CODEX_FORK_SKILLS_DIR=$CODEX_HOME_DIR/skills/fork
 AGENTS_FORK_SKILLS_DIR=$HOME/.agents/skills/fork
+AGENTS_GUIDE_SKILLS_DIR=$HOME/.agents/skills/opsx-guide
 OPENCODE_FORK_SKILLS_DIR=$OPENCODE_CONFIG_DIR/skills/fork
 GEMINI_FORK_SKILLS_DIR=$GEMINI_HOME_DIR/skills/fork
 CURSOR_EXPLAIN_SKILLS_DIR=$HOME/.cursor/skills/explain
@@ -847,6 +870,15 @@ install_fork_skill() {
   install_file "$SRC/skills/fork/fork.sh"  "$dest/fork.sh"
   chmod +x "$dest/fork.sh" || die "cannot chmod +x $dest/fork.sh"
   ok "/fork -> $dest ($label)"
+}
+
+# Install the opsx-guide skill (SKILL.md + reference.md + tools.md) into one dest dir.
+install_guide_skill() {
+  local dest=$1 label=$2 f
+  for f in SKILL.md reference.md tools.md; do
+    install_file "$SRC/skills/opsx-guide/$f" "$dest/$f"
+  done
+  ok "opsx-guide -> $dest ($label)"
 }
 
 # Install the /explain skill (SKILL.md + explain.sh) into one dest dir.
@@ -1320,11 +1352,6 @@ json_escape() { printf '%s' "$1" | sed 's/\\/\\\\/g; s/"/\\"/g'; }
 # socket inside a mode-700 state dir. Routes are added live by expose.sh.
 expose_write_caddy_config() {
   local sock routes='[]'
-  if [ "$NOTIFY_SERVER" -eq 1 ]; then
-    routes="[
-            $(notify_route_json)
-          ]"
-  fi
   mkdir -p "$EXPOSE_STATE_DIR" || die "cannot create $EXPOSE_STATE_DIR"
   chmod 700 "$EXPOSE_STATE_DIR" || die "cannot chmod 700 $EXPOSE_STATE_DIR"
   if [ "${#EXPOSE_SOCK}" -gt 100 ]; then
@@ -1386,7 +1413,7 @@ JSON
   [ -f "$EXPOSE_CADDY_JSON" ] && existed=1
   replace_if_changed "$EXPOSE_CADDY_JSON"
   [ "$existed" -eq 1 ] && [ "$REPLACED" -eq 1 ] && EXPOSE_CONFIG_CHANGED=1
-  ok "$(tilde "$EXPOSE_CADDY_JSON") (*.$EXPOSE_DOMAIN on :443, admin socket $(tilde "$EXPOSE_SOCK")$([ "$NOTIFY_SERVER" -eq 1 ] && printf ', route %s for ntfy.%s' "$NTFY_ROUTE_ID" "$EXPOSE_DOMAIN"))"
+  ok "$(tilde "$EXPOSE_CADDY_JSON") (*.$EXPOSE_DOMAIN on :443, admin socket $(tilde "$EXPOSE_SOCK"))"
   expose_remove_autosave
 }
 
@@ -1604,35 +1631,43 @@ expose_dns_check() {
 expose_chown() {
   if [ "$(id -u)" -eq 0 ] && [ -n "${SUDO_USER:-}" ] && [ "$SUDO_USER" != root ]; then
     chown -R "$SUDO_USER" "$EXPOSE_CONFIG_DIR" "$EXPOSE_STATE_DIR" 2>/dev/null || true
-    [ -d "$NTFY_STATE_DIR" ] && chown -R "$SUDO_USER" "$NTFY_STATE_DIR" 2>/dev/null
     [ -d "$EXPOSE_BIN_DIR" ] && chown -R "$SUDO_USER" "$EXPOSE_BIN_DIR" 2>/dev/null
   fi
   return 0
 }
 
-# ---------- push notifications: ntfy server, notify.env, Claude Code hooks ----------
-# The ntfy server is set up only with --expose-domain (static Caddy route
-# opsx-ntfy for https://ntfy.<domain>); opsx-notify.sh and the Claude Code
-# hooks are installed on every run without --skip-notify, so a notify.env
-# written by hand for any ntfy server works too.
+# ---------- push notifications: OpenBot relay, ntfy cleanup, Claude Code hooks ----------
+# The phone channel is the OpenBot app: opsx-notify.sh sends each push to an
+# OpenBot relay agent through OpenBot's Local scripts API on 127.0.0.1. The
+# OpenBot server is installed only with --with-openbot (opt-in, Linux with
+# systemd); openbot.env and the listener user unit are written when that flag
+# is given or OpenBot is already here. The Claude Code hooks are installed on
+# every run without --skip-notify (harmless without OpenBot: the helper exits 0).
+# What an earlier install set up for ntfy is removed on every run.
+OPENBOT_ENV=$EXPOSE_CONFIG_DIR/openbot.env
+OPENBOT_AUTOMATION=$HOME/.config/OpenBot/automation
+# OpenBot's install-server.sh at a pinned commit (tag v0.81.2), checked
+# against this sha256 before it runs. The script itself installs OpenBot's
+# latest release and checks that release against its own release manifest.
+# Bump the commit and the hash together, after reading the new script.
+OPENBOT_INSTALLER_COMMIT=72fee0a57e734e783a104d2c339c55c589ff8761
+OPENBOT_INSTALLER_SHA256=cc82e857422874945609d89425ee7af82446b6d1c8211beebb9221e52437bab0
+OPENBOT_INSTALLER_URL=https://raw.githubusercontent.com/nightly-labs/openbot/$OPENBOT_INSTALLER_COMMIT/scripts/install-server.sh
+OPENBOT_INSTALLER_DIR=${XDG_DATA_HOME:-$HOME/.local/share}/tmux-opsx/openbot
+OPENBOT_DESKTOP_URL=https://openbot.run
+NOTIFY_LISTEN_UNIT_NAME=tmux-opsx-notify-listen
+NOTIFY_LISTEN_UNIT=${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user/$NOTIFY_LISTEN_UNIT_NAME.service
+# 1 once this run wrote (or kept) openbot.env.
+NOTIFY_READY=0
+CLAUDE_SETTINGS=$PREFIX/settings.json
+# Left behind by earlier installs that ran ntfy (removed by ntfy_cleanup).
 NOTIFY_ENV=$EXPOSE_CONFIG_DIR/notify.env
-NTFY_VERSION=2.34.0
-NTFY_BIN=""
 NTFY_SERVER_YML=$EXPOSE_CONFIG_DIR/ntfy-server.yml
 NTFY_STATE_DIR=${XDG_STATE_HOME:-$HOME/.local/state}/tmux-opsx/ntfy
 NTFY_UNIT_NAME=tmux-opsx-ntfy
 NTFY_UNIT=$EXPOSE_CONFIG_DIR/$NTFY_UNIT_NAME.service
-NTFY_LISTEN=127.0.0.1:2586
 NTFY_ROUTE_ID=opsx-ntfy
-NTFY_USER=opsx
-NTFY_REPLY_USER=opsx-reply
-NTFY_LISTEN_UNIT_NAME=tmux-opsx-notify-listen
-NTFY_LISTEN_UNIT=${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user/$NTFY_LISTEN_UNIT_NAME.service
-# 1 once this run has an ntfy binary for the server (route, unit, credentials).
-NOTIFY_SERVER=0
-NTFY_CONFIG_CHANGED=0
-NOTIFY_READY=0
-CLAUDE_SETTINGS=$PREFIX/settings.json
+NTFY_BIN_OLD=$EXPOSE_BIN_DIR/ntfy
 
 sha256_of() {
   if have sha256sum; then sha256sum "$1" | awk '{print $1}'
@@ -1641,381 +1676,36 @@ sha256_of() {
   fi
 }
 
-# $OPSX_NTFY_BIN, or the pinned release already installed, or a download of
-# the pinned release tarball verified against the sha256 pinned below for its
-# arch (never against a checksum file from the download origin). A failed
-# download skips the server for this run (warning); a hash mismatch aborts the
-# install and leaves no binary. $OPSX_NTFY_RELEASE_BASE only changes where the
-# tarball comes from; it must still match the pinned hash. Tests only:
-# $OPSX_NTFY_SHA256 replaces the pinned hash, honoured only when
-# $OPSX_NTFY_RELEASE_BASE is a local file:// fixture (never for a download
-# over the network, which always has to match the pinned hash).
-notify_get_ntfy() {
-  local arch name base tmpd want got src
-  if [ -n "${OPSX_NTFY_BIN:-}" ]; then
-    [ -x "$OPSX_NTFY_BIN" ] || die "OPSX_NTFY_BIN=$OPSX_NTFY_BIN is not an executable file"
-    NTFY_BIN=$OPSX_NTFY_BIN; NOTIFY_SERVER=1
-    ok "ntfy $(tilde "$NTFY_BIN") (from \$OPSX_NTFY_BIN)"
-    return 0
+# The user OpenBot runs as: the invoking user (also under sudo ./install.sh).
+openbot_user() {
+  if [ "$(id -u)" -eq 0 ] && [ -n "${SUDO_USER:-}" ] && [ "$SUDO_USER" != root ]; then
+    printf '%s' "$SUDO_USER"
+  else
+    printf '%s' "${USER:-$(id -un)}"
   fi
-  if [ "$PLATFORM" = macOS ]; then
-    warn "macOS: no ntfy server is installed (documented gap); point notify.env at any ntfy server by hand"
-    return 0
-  fi
-  NTFY_BIN=$EXPOSE_BIN_DIR/ntfy
-  if [ -x "$NTFY_BIN" ] && "$NTFY_BIN" --version 2>/dev/null | grep -qF "version $NTFY_VERSION"; then
-    NOTIFY_SERVER=1
-    ok "ntfy $NTFY_VERSION $(tilde "$NTFY_BIN") (already installed)"
-    return 0
-  fi
-  # sha256 of ntfy_<NTFY_VERSION>_linux_<arch>.tar.gz, copied from
-  # https://github.com/binwiederhier/ntfy/releases/download/v2.34.0/checksums.txt
-  # Bump NTFY_VERSION and these hashes together.
-  case "$(uname -m)" in
-    x86_64|amd64)  arch=amd64; want=f78e2645c6457363f37d5d1c4f7cddb7e9658abd197824a7387a1a38d92bb895 ;;
-    aarch64|arm64) arch=arm64; want=d585fe48d1b2e80b1b1719977bb651cc7d9259bacb817aa8a8d5b4c8f0c9e946 ;;
-    armv7*)        arch=armv7; want=c8c3a58301db93a9f5de32c0b028ce09485e9dcb0fa1433b9171e073c23e8342 ;;
-    armv6*)        arch=armv6; want=4eaad91bf08f6c959449203de009cfb065b564bd37ba32a2e1f95d75bcb9adb9 ;;
-    *) warn "no pinned ntfy $NTFY_VERSION build for CPU $(uname -m); notifications server skipped (set OPSX_NTFY_BIN to an ntfy binary)"; NTFY_BIN=""; return 0 ;;
-  esac
-  case "${OPSX_NTFY_RELEASE_BASE:-}" in
-    file://*) [ -n "${OPSX_NTFY_SHA256:-}" ] && want=$OPSX_NTFY_SHA256 ;;
-  esac
-  name=ntfy_${NTFY_VERSION}_linux_$arch.tar.gz
-  base=${OPSX_NTFY_RELEASE_BASE:-https://github.com/binwiederhier/ntfy/releases/download/v$NTFY_VERSION}
-  mkdir -p "$EXPOSE_BIN_DIR" || die "cannot create $EXPOSE_BIN_DIR"
-  tmpd=$(mktemp -d "$EXPOSE_BIN_DIR/.ntfy.XXXXXX") || die "cannot create a temp dir in $EXPOSE_BIN_DIR"
-  note "downloading ntfy $NTFY_VERSION (linux/$arch)"
-  if ! curl -fsSL --max-time 600 -o "$tmpd/$name" "$base/$name"; then
-    rm -rf "$tmpd"; NTFY_BIN=""
-    warn "could not download ntfy from $base — the notification server is skipped this run"
-    note "re-run online, set OPSX_NTFY_BIN to an ntfy binary, or pass --skip-notify"
-    return 0
-  fi
-  got=$(sha256_of "$tmpd/$name") || { rm -rf "$tmpd"; die "no sha256sum or shasum to verify the ntfy download"; }
-  if [ "$want" != "$got" ]; then
-    rm -rf "$tmpd"
-    die "the ntfy download $name does not match its pinned sha256 (expected $want, got $got) — removed it, no ntfy binary was installed"
-  fi
-  if ! tar -xzf "$tmpd/$name" -C "$tmpd" 2>/dev/null; then
-    rm -rf "$tmpd"; die "cannot unpack $name"
-  fi
-  src=$tmpd/ntfy_${NTFY_VERSION}_linux_$arch/ntfy
-  [ -f "$src" ] || { rm -rf "$tmpd"; die "$name has no ntfy binary"; }
-  if ! chmod 755 "$src" || ! mv -f "$src" "$NTFY_BIN"; then
-    rm -rf "$tmpd"; die "cannot write $NTFY_BIN"
-  fi
-  rm -rf "$tmpd"
-  NOTIFY_SERVER=1
-  ok "ntfy $NTFY_VERSION $(tilde "$NTFY_BIN") (downloaded, sha256 verified against the pinned hash)"
 }
 
-# The static Caddy route for https://ntfy.<domain> (streaming, no buffering).
-notify_route_json() {
-  printf '{"@id": "%s", "match": [{"host": ["ntfy.%s"]}], "handle": [{"handler": "reverse_proxy", "flush_interval": -1, "upstreams": [{"dial": "%s"}]}], "terminal": true}' \
-    "$NTFY_ROUTE_ID" "$EXPOSE_DOMAIN" "$NTFY_LISTEN"
-}
+# OpenBot is here: the openbot command, or its automation folder.
+openbot_present() { have openbot || [ -d "$OPENBOT_AUTOMATION" ]; }
 
-ntfy_cmd() { run_as_owner "$NTFY_BIN" "$@"; }
-# ntfy_pw_cmd <password> <ntfy args...>: `ntfy user add|change-pass` with the
-# password on stdin (ntfy reads it and its confirmation as two lines when
-# stdin is not a TTY). Never in argv or the environment: under sudo, env_reset
-# would drop NTFY_PASSWORD, and `env NTFY_PASSWORD=...` would show it in ps.
-ntfy_pw_cmd() {
-  local pw=$1; shift
-  printf '%s\n%s\n' "$pw" "$pw" | ( unset NTFY_PASSWORD NTFY_PASSWORD_HASH; ntfy_cmd "$@" )
-}
+# ---------- ntfy cleanup (earlier installs) ----------
 
-notify_write_server_config() {
-  mkdir -p "$NTFY_STATE_DIR" || die "cannot create $NTFY_STATE_DIR"
-  chmod 700 "$NTFY_STATE_DIR" || die "cannot chmod 700 $NTFY_STATE_DIR"
-  cat > "$NTFY_SERVER_YML.tmp" <<YML || die "cannot write $NTFY_SERVER_YML"
-# tmux-opsx push server — written by install.sh --expose-domain.
-# Listens on loopback only; Caddy serves it at https://ntfy.$EXPOSE_DOMAIN.
-base-url: https://ntfy.$EXPOSE_DOMAIN
-listen-http: $NTFY_LISTEN
-behind-proxy: true
-auth-file: "$(json_escape "$NTFY_STATE_DIR/auth.db")"
-auth-default-access: deny-all
-cache-file: "$(json_escape "$NTFY_STATE_DIR/cache.db")"
-# iOS instant pushes: ntfy.sh gets only a poll request (message id + topic hash).
-upstream-base-url: https://ntfy.sh
-YML
-  local existed=0
-  [ -f "$NTFY_SERVER_YML" ] && existed=1
-  replace_if_changed "$NTFY_SERVER_YML"
-  [ "$existed" -eq 1 ] && [ "$REPLACED" -eq 1 ] && NTFY_CONFIG_CHANGED=1
-  ok "$(tilde "$NTFY_SERVER_YML") (ntfy on $NTFY_LISTEN, base https://ntfy.$EXPOSE_DOMAIN, deny-all)"
-  # The ntfy user/token commands need the auth database to exist.
-  if [ ! -e "$NTFY_STATE_DIR/auth.db" ]; then
-    ( umask 077; : > "$NTFY_STATE_DIR/auth.db" ) || die "cannot create $NTFY_STATE_DIR/auth.db"
-  fi
-  # Under sudo the ntfy user/token commands run as $SUDO_USER: hand the config
-  # dir (server.yml), the state dir (auth.db, later cache.db) and the bin dir
-  # over first, or ntfy cannot read its config or open its database.
-  expose_chown
-}
-
-random_alnum() { LC_ALL=C tr -dc 'A-Za-z0-9' < /dev/urandom 2>/dev/null | head -c "$1"; }
-random_hex() { od -An -N"$1" -tx1 /dev/urandom 2>/dev/null | tr -d ' \n'; }
-
-# ntfy_has_grant <user-list-output> <user> <wording> <topic>: the `ntfy user
-# list` section of <user> lists "<wording> access to topic <topic>".
-ntfy_has_grant() {
-  printf '%s\n' "$1" | awk -v u="$2" -v want="- $3 access to topic $4" '
-    /^user / { cur = $2; next }
-    cur == u && $0 == want { found = 1 }
-    END { exit !found }'
-}
-
-# ntfy_token_for <user> <token|''>: keep the token while ntfy still lists it,
-# else create one. Prints the token; returns 1 when none could be made.
-ntfy_token_for() {
-  local u=$1 token=$2 tokens out
-  if [ -n "$token" ]; then
-    tokens=$(ntfy_cmd token --config "$NTFY_SERVER_YML" list "$u" 2>/dev/null) || tokens=""
-    printf '%s\n' "$tokens" | grep -qF -- "$token" || token=""
-  fi
-  if [ -z "$token" ]; then
-    out=$(ntfy_cmd token --config "$NTFY_SERVER_YML" add "$u" 2>/dev/null) || out=""
-    token=$(printf '%s\n' "$out" | grep -oE 'tk_[A-Za-z0-9]+' | head -n1)
-    [ -n "$token" ] || return 1
-  fi
-  printf '%s' "$token"
-}
-
-# User opsx (random password), read-write on a random opsx-<12 hex> topic, one
-# token; the reply topic <topic>-reply that opsx may read, and a user
-# opsx-reply (random password, never stored) that may only write to it, with
-# its own token (the answer buttons of a push carry it); notify.env (mode
-# 600). A rerun keeps all of it while the users and the tokens still exist in
-# ntfy's auth database.
-notify_credentials() {
-  local topic token pw users tokens out tmp changed="" rtopic rtoken rpw rold
-  topic=$(env_file_get "$NOTIFY_ENV" NTFY_TOPIC 2>/dev/null) || topic=""
-  token=$(env_file_get "$NOTIFY_ENV" NTFY_TOKEN 2>/dev/null) || token=""
-  pw=$(env_file_get "$NOTIFY_ENV" NTFY_PASSWORD 2>/dev/null) || pw=""
-  [[ "$topic" =~ ^opsx-[0-9a-f]{12}$ ]] || { topic="opsx-$(random_hex 6)"; changed="topic"; }
-  users=$(ntfy_cmd user --config "$NTFY_SERVER_YML" list 2>&1) || users=""
-  if ! printf '%s\n' "$users" | grep -q "^user $NTFY_USER "; then
-    pw=$(random_alnum 24)
-    [ "${#pw}" -eq 24 ] || { warn "could not generate a password (tr, head, /dev/urandom)"; return 0; }
-    if ! out=$(ntfy_pw_cmd "$pw" user --config "$NTFY_SERVER_YML" add "$NTFY_USER" 2>&1); then
-      warn "could not create the ntfy user $NTFY_USER: $out"; return 0
-    fi
-    token=""; changed="${changed:+$changed, }user"
-    ok "ntfy user $NTFY_USER created (generated password)"
-  elif [ -z "$pw" ]; then
-    # The user exists but notify.env lost its password: set a new one.
-    pw=$(random_alnum 24)
-    if ! out=$(ntfy_pw_cmd "$pw" user --config "$NTFY_SERVER_YML" change-pass "$NTFY_USER" 2>&1); then
-      warn "could not reset the password of ntfy user $NTFY_USER: $out"; return 0
-    fi
-    changed="${changed:+$changed, }password"
-  fi
-  if ! printf '%s\n' "$users" | grep -qF "read-write access to topic $topic"; then
-    if ! out=$(ntfy_cmd access --config "$NTFY_SERVER_YML" "$NTFY_USER" "$topic" rw 2>&1); then
-      warn "could not grant $NTFY_USER read-write on $topic: $out"; return 0
-    fi
-  fi
-  if [ -n "$token" ]; then
-    tokens=$(ntfy_cmd token --config "$NTFY_SERVER_YML" list "$NTFY_USER" 2>/dev/null) || tokens=""
-    printf '%s\n' "$tokens" | grep -qF -- "$token" || token=""
-  fi
-  if [ -z "$token" ]; then
-    out=$(ntfy_cmd token --config "$NTFY_SERVER_YML" add "$NTFY_USER" 2>/dev/null) || out=""
-    token=$(printf '%s\n' "$out" | grep -oE 'tk_[A-Za-z0-9]+' | head -n1)
-    [ -n "$token" ] || { warn "could not create an ntfy token for $NTFY_USER"; return 0; }
-    changed="${changed:+$changed, }token"
-  fi
-  # Reply path for answer buttons: write-only user, read access for opsx.
-  rtopic=$topic-reply
-  rtoken=$(env_file_get "$NOTIFY_ENV" NTFY_REPLY_TOKEN 2>/dev/null) || rtoken=""
-  [ "$(env_file_get "$NOTIFY_ENV" NTFY_REPLY_TOPIC 2>/dev/null)" = "$rtopic" ] || rtoken=""
-  if ! printf '%s\n' "$users" | grep -q "^user $NTFY_REPLY_USER "; then
-    rpw=$(random_alnum 24)
-    [ "${#rpw}" -eq 24 ] || { warn "could not generate a password (tr, head, /dev/urandom)"; return 0; }
-    if ! out=$(ntfy_pw_cmd "$rpw" user --config "$NTFY_SERVER_YML" add "$NTFY_REPLY_USER" 2>&1); then
-      warn "could not create the ntfy user $NTFY_REPLY_USER: $out"; return 0
-    fi
-    rpw=""; rtoken=""; changed="${changed:+$changed, }reply user"
-  fi
-  if ! ntfy_has_grant "$users" "$NTFY_REPLY_USER" write-only "$rtopic"; then
-    if ! out=$(ntfy_cmd access --config "$NTFY_SERVER_YML" "$NTFY_REPLY_USER" "$rtopic" wo 2>&1); then
-      warn "could not grant $NTFY_REPLY_USER write-only on $rtopic: $out"; return 0
-    fi
-  fi
-  if ! ntfy_has_grant "$users" "$NTFY_USER" read-only "$rtopic"; then
-    if ! out=$(ntfy_cmd access --config "$NTFY_SERVER_YML" "$NTFY_USER" "$rtopic" ro 2>&1); then
-      warn "could not grant $NTFY_USER read on $rtopic: $out"; return 0
-    fi
-  fi
-  rold=$rtoken
-  rtoken=$(ntfy_token_for "$NTFY_REPLY_USER" "$rtoken") || { warn "could not create an ntfy token for $NTFY_REPLY_USER"; return 0; }
-  [ "$rtoken" = "$rold" ] || changed="${changed:+$changed, }reply token"
-  mkdir -p "$EXPOSE_CONFIG_DIR" || die "cannot create $EXPOSE_CONFIG_DIR"
-  chmod 700 "$EXPOSE_CONFIG_DIR" || die "cannot chmod 700 $EXPOSE_CONFIG_DIR"
-  tmp=$( umask 077; mktemp "$EXPOSE_CONFIG_DIR/.notify.env.XXXXXX" ) || die "cannot create a temp file in $EXPOSE_CONFIG_DIR"
-  if ! ( umask 077
-         printf '# tmux-opsx push notifications — written by install.sh --expose-domain. Mode 600; keep it private.\n'
-         printf 'NTFY_URL=https://ntfy.%s\n' "$EXPOSE_DOMAIN"
-         printf 'NTFY_TOPIC=%s\n' "$topic"
-         printf 'NTFY_TOKEN=%s\n' "$token"
-         printf 'NTFY_USER=%s\n' "$NTFY_USER"
-         printf 'NTFY_PASSWORD=%s\n' "$pw"
-         printf 'NTFY_REPLY_TOPIC=%s\n' "$rtopic"
-         printf 'NTFY_REPLY_TOKEN=%s\n' "$rtoken" ) > "$tmp" || ! chmod 600 "$tmp"; then
-    rm -f "$tmp"; die "cannot write $NOTIFY_ENV"
-  fi
-  if [ -f "$NOTIFY_ENV" ] && cmp -s "$tmp" "$NOTIFY_ENV"; then
+# Drop the NTFY_* keys of notify.env; delete the file once nothing else is left.
+ntfy_clean_env() {
+  local tmp
+  [ -f "$NOTIFY_ENV" ] || return 0
+  tmp=$( umask 077; mktemp "$EXPOSE_CONFIG_DIR/.notify.env.XXXXXX" ) || { warn "cannot edit $NOTIFY_ENV"; return 0; }
+  grep -v '^[[:space:]]*NTFY_[A-Z_]*=' "$NOTIFY_ENV" > "$tmp" 2>/dev/null
+  if ! grep -qv '^[[:space:]]*\(#.*\)\{0,1\}$' "$tmp" 2>/dev/null; then
+    rm -f "$tmp" "$NOTIFY_ENV" && ok "removed $(tilde "$NOTIFY_ENV") (ntfy settings)"
+  elif ! cmp -s "$tmp" "$NOTIFY_ENV"; then
+    mv -f "$tmp" "$NOTIFY_ENV" && chmod 600 "$NOTIFY_ENV" && ok "removed the NTFY_* keys from $(tilde "$NOTIFY_ENV")"
+  else
     rm -f "$tmp"
-  else
-    mv -f "$tmp" "$NOTIFY_ENV" || { rm -f "$tmp"; die "cannot write $NOTIFY_ENV"; }
-  fi
-  chmod 600 "$NOTIFY_ENV" 2>/dev/null
-  NOTIFY_READY=1
-  ok "$(tilde "$NOTIFY_ENV") (topic $topic, ${changed:+new }${changed:-kept the existing user and token}, mode 600)"
-}
-
-notify_write_unit() {
-  cat > "$NTFY_UNIT.tmp" <<UNIT || die "cannot write $NTFY_UNIT"
-# Written by tmux-opsx install.sh --expose-domain (push notifications)
-[Unit]
-Description=tmux-opsx push server (ntfy on $NTFY_LISTEN)
-After=network.target
-
-[Service]
-Type=simple
-User=$(expose_unit_user)
-Environment="HOME=$HOME"
-ExecStart="$NTFY_BIN" serve --config "$NTFY_SERVER_YML"
-NoNewPrivileges=true
-Restart=on-failure
-RestartSec=5s
-
-[Install]
-WantedBy=multi-user.target
-UNIT
-  replace_if_changed "$NTFY_UNIT"
-  ok "$(tilde "$NTFY_UNIT") (systemd unit, runs as $(expose_unit_user), listens on $NTFY_LISTEN)"
-}
-
-# Same sudo-or-print path as the proxy: root enables the unit, anyone else
-# gets the one privileged command.
-notify_service_step() {
-  local cmd installed=$EXPOSE_SYSTEMD_DIR/$NTFY_UNIT_NAME.service
-  if [ "$PLATFORM" = macOS ]; then
-    note "macOS: start ntfy with: \"$NTFY_BIN\" serve --config \"$NTFY_SERVER_YML\""
-    return 0
-  fi
-  notify_write_unit
-  if [ "$(id -u)" -eq 0 ]; then
-    if [ -f "$installed" ] && { [ "$NTFY_CONFIG_CHANGED" -eq 1 ] || ! cmp -s "$NTFY_UNIT" "$installed"; }; then
-      if install -m 644 "$NTFY_UNIT" "$installed" && systemctl daemon-reload \
-         && systemctl enable "$NTFY_UNIT_NAME" && systemctl restart "$NTFY_UNIT_NAME"; then
-        ok "restarted $NTFY_UNIT_NAME with the new configuration (systemd)"
-      else
-        warn "could not restart $NTFY_UNIT_NAME — check: systemctl status $NTFY_UNIT_NAME"
-      fi
-    elif install -m 644 "$NTFY_UNIT" "$installed" \
-       && systemctl daemon-reload && systemctl enable --now "$NTFY_UNIT_NAME"; then
-      ok "enabled and started $NTFY_UNIT_NAME (systemd)"
-    else
-      warn "could not enable $NTFY_UNIT_NAME — check: systemctl status $NTFY_UNIT_NAME"
-    fi
-    return 0
-  fi
-  if [ -f "$installed" ]; then
-    if ! cmp -s "$NTFY_UNIT" "$installed" || [ "$NTFY_CONFIG_CHANGED" -eq 1 ]; then
-      cmd="sudo install -m 644 \"$NTFY_UNIT\" $EXPOSE_SYSTEMD_DIR/ && sudo systemctl daemon-reload && sudo systemctl restart $NTFY_UNIT_NAME"
-      warn "the running push server needs a restart to pick up the new configuration (install.sh never uses sudo):"
-      info "    $cmd"
-    fi
-    return 0
-  fi
-  cmd="sudo install -m 644 \"$NTFY_UNIT\" $EXPOSE_SYSTEMD_DIR/ && sudo systemctl daemon-reload && sudo systemctl enable --now $NTFY_UNIT_NAME"
-  warn "one privileged step left — run this once to start the push server (install.sh never uses sudo):"
-  info "    $cmd"
-}
-
-# --skip-notify / --uninstall: drop the ntfy unit (the state dir stays).
-notify_remove_unit() {
-  local installed=$EXPOSE_SYSTEMD_DIR/$NTFY_UNIT_NAME.service
-  if [ -f "$NTFY_UNIT" ]; then
-    rm -f "$NTFY_UNIT" && ok "removed $(tilde "$NTFY_UNIT") (push server unit)"
-  fi
-  [ -f "$installed" ] || return 0
-  if [ "$(id -u)" -eq 0 ]; then
-    systemctl disable --now "$NTFY_UNIT_NAME" >/dev/null 2>&1 || true
-    if rm -f "$installed" && systemctl daemon-reload; then
-      ok "disabled and removed $NTFY_UNIT_NAME (systemd)"
-    else
-      warn "could not remove $installed — check: systemctl status $NTFY_UNIT_NAME"
-    fi
-  else
-    warn "remove the push server unit with (install.sh never uses sudo):"
-    info "    sudo systemctl disable --now $NTFY_UNIT_NAME && sudo rm -f $installed && sudo systemctl daemon-reload"
   fi
 }
 
-# The reply listener (opsx-notify.sh listen) as a systemd *user* unit: it
-# types answers into the user's own tmux server, so it runs as the user and
-# needs no sudo. Installed when notify.env has the reply keys.
-notify_listen_step() {
-  local exe=$PREFIX/skills/opsx-run/opsx-notify.sh changed=0
-  if [ "$PLATFORM" = macOS ]; then
-    note "macOS: run the answer-button listener with: bash \"$exe\" listen   (no launchd agent is installed)"
-    return 0
-  fi
-  if [ "$(id -u)" -eq 0 ]; then
-    note "running as root: install the answer-button listener as yourself: rerun ./install.sh without sudo, or run: bash \"$exe\" listen"
-    return 0
-  fi
-  mkdir -p "$(dirname -- "$NTFY_LISTEN_UNIT")" || die "cannot create $(dirname -- "$NTFY_LISTEN_UNIT")"
-  cat > "$NTFY_LISTEN_UNIT.tmp" <<UNIT || die "cannot write $NTFY_LISTEN_UNIT"
-# Written by tmux-opsx install.sh (push notification answer buttons)
-[Unit]
-Description=tmux-opsx answer-button listener (ntfy reply topic -> tmux pane)
-After=network-online.target
-
-[Service]
-Type=simple
-ExecStart="$exe" listen
-Restart=on-failure
-RestartSec=5s
-
-[Install]
-WantedBy=default.target
-UNIT
-  replace_if_changed "$NTFY_LISTEN_UNIT"
-  changed=$REPLACED
-  if ! have systemctl; then
-    warn "no systemctl: start the listener yourself: bash \"$exe\" listen"
-    return 0
-  fi
-  if systemctl --user daemon-reload >/dev/null 2>&1 \
-     && systemctl --user enable --now "$NTFY_LISTEN_UNIT_NAME" >/dev/null 2>&1; then
-    [ "$changed" -eq 0 ] || systemctl --user restart "$NTFY_LISTEN_UNIT_NAME" >/dev/null 2>&1 || true
-    ok "$(tilde "$NTFY_LISTEN_UNIT") (user unit, enabled; answer buttons on)"
-    note "the listener stops at logout unless lingering is on: loginctl enable-linger $(id -un)"
-  else
-    warn "could not enable the user unit $NTFY_LISTEN_UNIT_NAME (no systemd user manager?) — run:"
-    info "    systemctl --user daemon-reload && systemctl --user enable --now $NTFY_LISTEN_UNIT_NAME"
-  fi
-}
-
-# --skip-notify / --uninstall: stop and drop the listener user unit.
-notify_remove_listen_unit() {
-  [ -f "$NTFY_LISTEN_UNIT" ] || return 0
-  if have systemctl; then
-    systemctl --user disable --now "$NTFY_LISTEN_UNIT_NAME" >/dev/null 2>&1 || true
-  fi
-  rm -f "$NTFY_LISTEN_UNIT" && ok "removed $(tilde "$NTFY_LISTEN_UNIT") (answer-button listener)"
-  have systemctl && { systemctl --user daemon-reload >/dev/null 2>&1 || true; }
-  return 0
-}
-
-# --skip-notify / --uninstall: drop the opsx-ntfy route from caddy.json and from a running proxy.
+# --skip-notify / --uninstall / every run: drop the opsx-ntfy route from caddy.json and from a running proxy.
 notify_remove_route() {
   local tmp
   [ -f "$EXPOSE_CADDY_JSON" ] && grep -q "\"$NTFY_ROUTE_ID\"" "$EXPOSE_CADDY_JSON" 2>/dev/null || return 0
@@ -2036,11 +1726,241 @@ PY
     warn "jq or python3 is needed to remove the $NTFY_ROUTE_ID route from $EXPOSE_CADDY_JSON"; return 0
   fi
   replace_if_changed "$EXPOSE_CADDY_JSON"
-  ok "removed the $NTFY_ROUTE_ID route from $(tilde "$EXPOSE_CADDY_JSON")"
+  ok "removed the $NTFY_ROUTE_ID route from $(tilde "$EXPOSE_CADDY_JSON") (ntfy is no longer used)"
   if [ -S "$EXPOSE_SOCK" ]; then
     curl -sS --max-time 10 --unix-socket "$EXPOSE_SOCK" -X DELETE -o /dev/null \
       "http://127.0.0.1/id/$NTFY_ROUTE_ID" >/dev/null 2>&1 || true
   fi
+}
+
+# Remove what an earlier install set up for ntfy: the server config, its unit
+# file, the opsx-ntfy route, the pinned binary and the NTFY_* keys. The
+# system unit and the state folder are only named, never touched.
+ntfy_cleanup() {
+  local installed=$EXPOSE_SYSTEMD_DIR/$NTFY_UNIT_NAME.service had_unit=0
+  [ -f "$NTFY_UNIT" ] && had_unit=1
+  [ -f "$installed" ] && had_unit=1
+  if [ -f "$NTFY_SERVER_YML" ]; then rm -f "$NTFY_SERVER_YML" && ok "removed $(tilde "$NTFY_SERVER_YML") (ntfy is no longer used)"; fi
+  if [ -f "$NTFY_UNIT" ]; then rm -f "$NTFY_UNIT" && ok "removed $(tilde "$NTFY_UNIT")"; fi
+  notify_remove_route
+  if [ -f "$NTFY_BIN_OLD" ]; then rm -f "$NTFY_BIN_OLD" && ok "removed $(tilde "$NTFY_BIN_OLD") (the pinned ntfy binary)"; fi
+  ntfy_clean_env
+  if [ "$had_unit" -eq 1 ]; then
+    warn "an earlier install ran the ntfy push server as a system unit; stop and remove it with:"
+    info "    sudo systemctl disable --now $NTFY_UNIT_NAME && sudo rm -f $installed && sudo systemctl daemon-reload"
+  fi
+  if [ -d "$NTFY_STATE_DIR" ]; then
+    note "the ntfy state of an earlier install was kept in $(tilde "$NTFY_STATE_DIR"); remove it with: rm -rf \"$NTFY_STATE_DIR\""
+  fi
+  return 0
+}
+
+# ---------- OpenBot server (--with-openbot) ----------
+
+# openbot_installer: sets OB_INSTALLER to a verified install-server.sh at a
+# durable path (the printed command must still work later), or returns 1.
+# $OPSX_OPENBOT_INSTALLER (a local file) replaces the download, for tests and
+# offline use; its hash is checked only when $OPSX_OPENBOT_INSTALLER_SHA256 is set.
+openbot_installer() {
+  local want got tmp dest
+  OB_INSTALLER=""
+  if [ -n "${OPSX_OPENBOT_INSTALLER:-}" ]; then
+    [ -f "$OPSX_OPENBOT_INSTALLER" ] || { warn "OPSX_OPENBOT_INSTALLER=$OPSX_OPENBOT_INSTALLER is not a file — OpenBot not installed"; return 1; }
+    if [ -n "${OPSX_OPENBOT_INSTALLER_SHA256:-}" ]; then
+      got=$(sha256_of "$OPSX_OPENBOT_INSTALLER") || { warn "no sha256sum or shasum to check the OpenBot installer"; return 1; }
+      if [ "$got" != "$OPSX_OPENBOT_INSTALLER_SHA256" ]; then
+        warn "the OpenBot installer $OPSX_OPENBOT_INSTALLER does not match its sha256 (expected $OPSX_OPENBOT_INSTALLER_SHA256, got $got) — not run"
+        return 1
+      fi
+    fi
+    OB_INSTALLER=$OPSX_OPENBOT_INSTALLER
+    ok "OpenBot installer $(tilde "$OB_INSTALLER") (from \$OPSX_OPENBOT_INSTALLER)"
+    return 0
+  fi
+  want=$OPENBOT_INSTALLER_SHA256
+  dest=$OPENBOT_INSTALLER_DIR/install-server-${OPENBOT_INSTALLER_COMMIT:0:12}.sh
+  mkdir -p "$OPENBOT_INSTALLER_DIR" || { warn "cannot create $OPENBOT_INSTALLER_DIR"; return 1; }
+  if [ -f "$dest" ] && [ "$(sha256_of "$dest" 2>/dev/null)" = "$want" ]; then
+    OB_INSTALLER=$dest
+    ok "OpenBot installer $(tilde "$dest") (already downloaded, sha256 verified)"
+    return 0
+  fi
+  tmp=$( umask 077; mktemp "$OPENBOT_INSTALLER_DIR/.install-server.XXXXXX" ) || { warn "cannot create a temp file in $OPENBOT_INSTALLER_DIR"; return 1; }
+  note "downloading OpenBot's install-server.sh at commit ${OPENBOT_INSTALLER_COMMIT:0:12}"
+  if ! curl -fsSL --proto '=https' --tlsv1.2 --max-time 60 -o "$tmp" "$OPENBOT_INSTALLER_URL" 2>/dev/null; then
+    rm -f "$tmp"
+    warn "could not download $OPENBOT_INSTALLER_URL — OpenBot not installed this run"
+    return 1
+  fi
+  got=$(sha256_of "$tmp") || { rm -f "$tmp"; warn "no sha256sum or shasum to check the OpenBot installer"; return 1; }
+  if [ "$got" != "$want" ]; then
+    rm -f "$tmp"
+    warn "the OpenBot installer does not match its pinned sha256 (expected $want, got $got) — removed it, not run"
+    return 1
+  fi
+  chmod 644 "$tmp" && mv -f "$tmp" "$dest" || { rm -f "$tmp"; warn "cannot write $dest"; return 1; }
+  OB_INSTALLER=$dest
+  ok "OpenBot installer $(tilde "$dest") (sha256 verified against the pinned hash)"
+}
+
+# openbot_priv <command...>: run one privileged OpenBot step directly as root,
+# through sudo when that needs no password or a terminal is open, else print it.
+openbot_priv() {
+  local mode
+  mode=$(expose_priv_mode)
+  case "$mode" in
+    root) "$@" ;;
+    sudo) note "this step needs root — running it through sudo (it may ask for your password)"; sudo "$@" ;;
+    *)    warn "one privileged step left — run this yourself:"
+          info "    sudo $(printf '%q ' "$@")"
+          return 2 ;;
+  esac
+}
+
+openbot_signed_in() { run_as_owner openbot status 2>/dev/null | grep -q '^Account: [^ ]*@'; }
+
+openbot_app_steps() {
+  info "  Next, in the OpenBot app (desktop, web or phone, signed in to the same account):"
+  info "    1. Sign in a provider (Claude, Codex, ...) for this server; a small model is enough for the relay"
+  info "    2. Create an agent named ${B}opsx${N} (the relay agent) with the fewest permissions OpenBot allows"
+  info "    3. In the agent's Permissions, turn on ${B}Local scripts${N}"
+  info "    4. Server Settings > Agent defaults > Local scripts > ${B}Requests an hour${N}: 120"
+  info "    5. Connect the phone: run ${B}openbot mobile-connect${N} and scan the code in the phone app"
+  info "  Then check with: ${B}opsx notify test${N}"
+}
+
+# Is the relay agent reachable through the automation files?
+openbot_reach_check() {
+  local exe=$PREFIX/skills/opsx-run/opsx-notify.sh out
+  if [ ! -d "$OPENBOT_AUTOMATION" ]; then
+    warn "relay agent: not reachable — no $(tilde "$OPENBOT_AUTOMATION") yet (turn on Local scripts for the opsx agent; OpenBot must run as $(openbot_user))"
+    return 0
+  fi
+  ok "automation folder $(tilde "$OPENBOT_AUTOMATION")"
+  if [ -f "$exe" ] && [ -f "$OPENBOT_ENV" ]; then
+    out=$(run_as_owner bash "$exe" info 2>&1 | sed -n 's/^relay: *//p')
+    case "$out" in
+      "not reachable"*|"") warn "relay agent: ${out:-not reachable}" ;;
+      *) ok "relay agent: $out" ;;
+    esac
+  fi
+}
+
+# The OpenBot server step of --with-openbot. A failure never fails the install.
+openbot_server_step() {
+  local u
+  u=$(openbot_user)
+  if [ "$PLATFORM" = macOS ]; then
+    note "macOS: install.sh installs no OpenBot server. Download the OpenBot desktop app at $OPENBOT_DESKTOP_URL,"
+    note "then create the opsx relay agent with Local scripts on (README: Notifications)"
+    return 0
+  fi
+  if ! have systemctl; then
+    warn "OpenBot's server install needs systemd (Ubuntu 24.04 or 26.04) — not installed"
+    return 0
+  fi
+  if have openbot && [ "$UPGRADE_OPENBOT" -eq 0 ]; then
+    ok "OpenBot is installed ($(command -v openbot)); --upgrade-openbot reinstalls it at the pinned installer"
+  elif openbot_installer; then
+    note "running OpenBot's install-server.sh --user $u (it downloads OpenBot's latest release and checks it against the release manifest)"
+    if openbot_priv bash "$OB_INSTALLER" --user "$u"; then
+      ok "OpenBot server installed for user $u"
+    elif [ $? -ne 2 ]; then
+      warn "OpenBot's install-server.sh failed — see its output above; the rest of the install goes on"
+    fi
+  fi
+  if have openbot; then
+    if openbot_signed_in; then
+      ok "OpenBot is signed in"
+    elif [ -t 0 ]; then
+      note "signing OpenBot in (email and code)"
+      openbot_priv openbot login || warn "openbot login did not finish — run: sudo openbot login"
+    else
+      warn "sign OpenBot in with: sudo openbot login"
+    fi
+  else
+    note "once OpenBot is installed, sign it in with: sudo openbot login"
+  fi
+  openbot_app_steps
+}
+
+# openbot.env (mode 600, no secret; kept on a rerun).
+openbot_write_env() {
+  local tmp
+  mkdir -p "$EXPOSE_CONFIG_DIR" || die "cannot create $EXPOSE_CONFIG_DIR"
+  if [ -f "$OPENBOT_ENV" ]; then
+    chmod 600 "$OPENBOT_ENV" 2>/dev/null
+    ok "$(tilde "$OPENBOT_ENV") (kept; relay agent $(env_file_get "$OPENBOT_ENV" OPENBOT_AGENT 2>/dev/null || echo opsx))"
+  else
+    tmp=$( umask 077; mktemp "$EXPOSE_CONFIG_DIR/.openbot.env.XXXXXX" ) || die "cannot create a temp file in $EXPOSE_CONFIG_DIR"
+    { printf '# Written by tmux-opsx install.sh: the OpenBot relay agent for phone pushes.\n'
+      printf '# No secret here: opsx-notify.sh reads the token from the automation folder.\n'
+      printf 'OPENBOT_AGENT=opsx\n'
+      printf '# OPENBOT_AUTOMATION_DIR=%s\n' "$OPENBOT_AUTOMATION"
+      printf '# OPENBOT_QUESTION_MODE=choices   (or typed: one typed question that lists the options)\n'
+    } > "$tmp" && chmod 600 "$tmp" && mv -f "$tmp" "$OPENBOT_ENV" || { rm -f "$tmp"; die "cannot write $OPENBOT_ENV"; }
+    ok "$(tilde "$OPENBOT_ENV") (relay agent opsx, mode 600)"
+  fi
+  if [ "$(id -u)" -eq 0 ] && [ -n "${SUDO_USER:-}" ] && [ "$SUDO_USER" != root ]; then
+    chown "$SUDO_USER" "$EXPOSE_CONFIG_DIR" "$OPENBOT_ENV" 2>/dev/null || true
+  fi
+  NOTIFY_READY=1
+}
+
+# The listener (opsx-notify.sh listen) as a systemd *user* unit: it types
+# answers into the user's own tmux server, so it runs as the user and needs
+# no sudo and no --expose-domain.
+notify_listen_step() {
+  local exe=$PREFIX/skills/opsx-run/opsx-notify.sh changed=0
+  if [ "$PLATFORM" = macOS ]; then
+    note "macOS: run the answer listener with: bash \"$exe\" listen   (no launchd agent is installed)"
+    return 0
+  fi
+  if [ "$(id -u)" -eq 0 ] && [ -n "${SUDO_USER:-}" ] && [ "$SUDO_USER" != root ]; then
+    note "running under sudo: install the answer listener as yourself: rerun ./install.sh without sudo, or run: bash \"$exe\" listen"
+    return 0
+  fi
+  mkdir -p "$(dirname -- "$NOTIFY_LISTEN_UNIT")" || die "cannot create $(dirname -- "$NOTIFY_LISTEN_UNIT")"
+  cat > "$NOTIFY_LISTEN_UNIT.tmp" <<UNIT || die "cannot write $NOTIFY_LISTEN_UNIT"
+# Written by tmux-opsx install.sh (phone answers through the OpenBot relay agent)
+[Unit]
+Description=tmux-opsx answer listener (OpenBot relay deliveries -> tmux pane)
+
+[Service]
+Type=simple
+ExecStart="$exe" listen
+Restart=on-failure
+RestartSec=5s
+
+[Install]
+WantedBy=default.target
+UNIT
+  replace_if_changed "$NOTIFY_LISTEN_UNIT"
+  changed=$REPLACED
+  if ! have systemctl; then
+    warn "no systemctl: start the listener yourself: bash \"$exe\" listen"
+    return 0
+  fi
+  if systemctl --user daemon-reload >/dev/null 2>&1 \
+     && systemctl --user enable --now "$NOTIFY_LISTEN_UNIT_NAME" >/dev/null 2>&1; then
+    [ "$changed" -eq 0 ] || systemctl --user restart "$NOTIFY_LISTEN_UNIT_NAME" >/dev/null 2>&1 || true
+    ok "$(tilde "$NOTIFY_LISTEN_UNIT") (user unit, enabled)"
+    note "the listener stops at logout unless lingering is on: loginctl enable-linger $(id -un)"
+  else
+    warn "could not enable the user unit $NOTIFY_LISTEN_UNIT_NAME (no systemd user manager?) — run:"
+    info "    systemctl --user daemon-reload && systemctl --user enable --now $NOTIFY_LISTEN_UNIT_NAME"
+  fi
+}
+
+# --skip-notify / --uninstall: stop and drop the listener user unit.
+notify_remove_listen_unit() {
+  [ -f "$NOTIFY_LISTEN_UNIT" ] || return 0
+  if have systemctl; then
+    systemctl --user disable --now "$NOTIFY_LISTEN_UNIT_NAME" >/dev/null 2>&1 || true
+  fi
+  rm -f "$NOTIFY_LISTEN_UNIT" && ok "removed $(tilde "$NOTIFY_LISTEN_UNIT") (answer listener)"
+  have systemctl && { systemctl --user daemon-reload >/dev/null 2>&1 || true; }
+  return 0
 }
 
 # Hook command for one event: the installed helper, quoted only when needed.
@@ -2164,16 +2084,12 @@ notify_json_same() {
   fi
 }
 
-# Android setup lines (no password: `opsx notify info --show-password`).
+# The phone lines of the final summary.
 notify_setup_lines() {
-  local topic
-  topic=$(env_file_get "$NOTIFY_ENV" NTFY_TOPIC 2>/dev/null) || return 0
-  info "  Phone pushes (ntfy): server ${B}https://ntfy.$EXPOSE_DOMAIN${N}, user ${B}$NTFY_USER${N}, topic ${B}$topic${N}"
-  info "     Android: install ntfy, add server https://ntfy.$EXPOSE_DOMAIN, log in as $NTFY_USER, subscribe to $topic"
   if [ "$SKIP_INIT" -eq 0 ]; then
-    info "     Password: ${B}opsx notify info --show-password${N}   then test with ${B}opsx notify test${N}"
+    info "  Phone pushes (OpenBot): relay agent ${B}$(env_file_get "$OPENBOT_ENV" OPENBOT_AGENT 2>/dev/null || echo opsx)${N} — check with ${B}opsx notify test${N}, see waiting questions with ${B}opsx notify status${N}"
   else
-    info "     Password: ${B}bash $PREFIX/skills/opsx-run/opsx-notify.sh info --show-password${N}   then test with: bash $PREFIX/skills/opsx-run/opsx-notify.sh test"
+    info "  Phone pushes (OpenBot): check with: bash $PREFIX/skills/opsx-run/opsx-notify.sh test"
   fi
 }
 
@@ -2872,8 +2788,11 @@ if [ "$UNINSTALL" -eq 1 ]; then
   done
   notify_settings_hooks remove
   notify_remove_listen_unit
-  notify_remove_unit
-  notify_remove_route
+  ntfy_cleanup
+  if [ -f "$OPENBOT_ENV" ]; then rm -f "$OPENBOT_ENV" && ok "removed $(tilde "$OPENBOT_ENV")"; fi
+  for d in "$PREFIX/skills/opsx-guide" "$AGENTS_GUIDE_SKILLS_DIR"; do
+    if [ -e "$d" ]; then rm -rf "$d" && ok "removed $(tilde "$d") (opsx-guide)"; fi
+  done
   info ""
   info "The OpenSpec CLI was left installed. Remove it with:"
   info "  npm uninstall -g $NPM_PKG"
@@ -2884,7 +2803,10 @@ if [ "$UNINSTALL" -eq 1 ]; then
   info "Learned skills in each project's .opsx/skills/ (and their learned-* links) were left in place."
   info "Fork state and /explain pages in \${XDG_STATE_HOME:-~/.local/state}/agent-forks/ were left in place."
   info "Session restore state in \${XDG_STATE_HOME:-~/.local/state}/tmux-opsx/sessions/ was left in place."
-  [ -d "$NTFY_STATE_DIR" ] && info "The ntfy state in $(tilde "$NTFY_STATE_DIR") (user, token, cached pushes) and $(tilde "$NOTIFY_ENV") were left in place."
+  if openbot_present; then
+    info "OpenBot was left installed: it also holds your other agents and their data. Remove it with:"
+    info "  sudo openbot uninstall   (it keeps the service user's data; see OpenBot's docs/self-hosted-server.md)"
+  fi
   exit 0
 fi
 
@@ -3409,18 +3331,10 @@ info ""
 if [ -n "$EXPOSE_DOMAIN" ]; then
   step "Setting up /expose for *.$EXPOSE_DOMAIN"
   expose_get_caddy
-  [ "$SKIP_NOTIFY" -eq 1 ] || notify_get_ntfy
   expose_write_env
   expose_write_caddy_config
   expose_rewrite_records
   expose_service_step
-  if [ "$NOTIFY_SERVER" -eq 1 ]; then
-    info ""
-    step "Setting up the push server for https://ntfy.$EXPOSE_DOMAIN"
-    notify_write_server_config
-    notify_credentials
-    notify_service_step
-  fi
   expose_dns_check
   expose_chown
   note "exposed URLs are PUBLIC with no authentication; bind apps to 127.0.0.1 and open only 443 (and 22) in the provider firewall"
@@ -3437,27 +3351,46 @@ if [ -n "$EXPOSE_DOMAIN" ]; then
   info ""
 fi
 
-# ---------- 9b. push notifications (opsx-notify.sh + Claude Code hooks) ----------
+# ---------- 9b. push notifications (OpenBot relay + Claude Code hooks) ----------
+# What an earlier install set up for ntfy goes on every run.
+if [ -e "$NTFY_SERVER_YML" ] || [ -e "$NTFY_UNIT" ] || [ -e "$EXPOSE_SYSTEMD_DIR/$NTFY_UNIT_NAME.service" ] \
+   || [ -e "$NTFY_BIN_OLD" ] || [ -d "$NTFY_STATE_DIR" ] || grep -qs "\"$NTFY_ROUTE_ID\"" "$EXPOSE_CADDY_JSON" \
+   || grep -qs '^[[:space:]]*NTFY_' "$NOTIFY_ENV"; then
+  step "Removing the ntfy push server of an earlier install"
+  ntfy_cleanup
+  info ""
+fi
 if [ "$SKIP_NOTIFY" -eq 1 ]; then
   step "Skipping push notifications (--skip-notify)"
   notify_settings_hooks remove
-  # A rerun takes out what an earlier install added, with or without --expose-domain.
+  # A rerun takes out what an earlier install added.
   notify_remove_listen_unit
-  notify_remove_unit
-  notify_remove_route
 else
   step "Installing push notification hooks (Claude Code)"
   notify_settings_hooks add
-  if [ -f "$NOTIFY_ENV" ]; then
-    ok "pushes go to $(env_file_get "$NOTIFY_ENV" NTFY_URL 2>/dev/null || echo '?') ($(tilde "$NOTIFY_ENV"))"
-  else
-    note "no $(tilde "$NOTIFY_ENV") yet: write NTFY_URL / NTFY_TOPIC / NTFY_TOKEN there for any ntfy server, or let install.sh run its own (README: Notifications)"
-  fi
-  if [ -n "$(env_file_get "$NOTIFY_ENV" NTFY_REPLY_TOPIC 2>/dev/null)" ] && [ -n "$(env_file_get "$NOTIFY_ENV" NTFY_REPLY_TOKEN 2>/dev/null)" ]; then
-    notify_listen_step
-  fi
   note "Cursor, Codex, OpenCode and Gemini windows push on mark / pr.sh note only (no question or turn-end hooks)"
+  if [ "$WITH_OPENBOT" -eq 1 ]; then
+    info ""
+    step "Setting up the OpenBot server (--with-openbot)"
+    openbot_server_step
+  fi
+  if [ "$WITH_OPENBOT" -eq 1 ] || openbot_present; then
+    info ""
+    step "Connecting opsx to the OpenBot relay agent"
+    openbot_write_env
+    notify_listen_step
+    openbot_reach_check
+  else
+    note "phone notifications need --with-openbot (installs the OpenBot server) or an existing OpenBot (README: Notifications)"
+  fi
 fi
+info ""
+
+# ---------- 9c. opsx-guide skill (for OpenBot and other agents) ----------
+step "Installing the opsx-guide skill"
+[ -f "$SRC/skills/opsx-guide/SKILL.md" ] || die "missing $SRC/skills/opsx-guide/SKILL.md — run this script from the repo checkout"
+install_guide_skill "$AGENTS_GUIDE_SKILLS_DIR" "Agent Skills (~/.agents/skills: OpenBot, Codex, ...)"
+install_guide_skill "$PREFIX/skills/opsx-guide" "Claude Code"
 info ""
 
 # ---------- 10. opsx command + /opsx-init skill ----------
@@ -3851,10 +3784,10 @@ if [ "$SKIP_NOTIFY" -eq 0 ]; then
     warn "notify hooks missing in $CLAUDE_SETTINGS"
   fi
   if [ "$NOTIFY_READY" -eq 1 ]; then
-    if [ "$(file_mode "$NOTIFY_ENV")" = 600 ]; then
-      ok "$(tilde "$NOTIFY_ENV") (mode 600)"
+    if [ "$(file_mode "$OPENBOT_ENV")" = 600 ]; then
+      ok "$(tilde "$OPENBOT_ENV") (mode 600)"
     else
-      warn "$NOTIFY_ENV is not mode 600"; FAIL=1
+      warn "$OPENBOT_ENV is not mode 600"; FAIL=1
     fi
   fi
 fi
