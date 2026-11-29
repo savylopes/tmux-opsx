@@ -17,7 +17,9 @@ context: |
     opsx-ntfy), and merges Claude Code Stop/Notification/PreToolUse hooks into ~/.claude/settings.json (--skip-notify)
   - agents/*.md: subagent definitions (ops-applier, ops-eval, ops-reviewer, ops-security, ops-qa,
     ops-pr-monitor: Claude Code only, the /opsx-pr background watcher with its monitor-guard.sh hook;
-    ops-researcher: the read-only researcher of /opsx-answer, /opsx-challenge, /opsx-settle),
+    ops-researcher: the read-only researcher of /opsx-answer, /opsx-challenge, /opsx-settle;
+    ops-spike: the /opsx-plan proof-of-concept agent, writes only in its disposable spike worktree, guarded on
+    Claude Code by spike-guard.sh),
     converted by install.sh for each CLI (ops-researcher in a read-only form per CLI)
   - tmux behaviour: one window per change, `ox` window prefix, @opsx_change tags, status colours;
     session restore (Claude SessionStart hook + marked ~/.tmux.conf block for tmux-resurrect) resumes
@@ -37,8 +39,9 @@ context: |
   - do not rename the repo, install paths, skill names or the `ox` window prefix without a change
   - a change that adds a component updates the README overview tree and, if relevant, this file
 
-  Tests: tests/test-fork.sh (bash, private tmux server), tests/test-eval.sh (runner fixtures + land gate in scratch repos)
-  and tests/test-notify.sh (fake curl/ntfy/systemctl, scratch HOME, private tmux server; never sends a real push).
+  Tests: tests/test-fork.sh (bash, private tmux server), tests/test-eval.sh (runner fixtures + land gate in scratch repos),
+  tests/test-notify.sh (fake curl/ntfy/systemctl, scratch HOME, private tmux server; never sends a real push)
+  and tests/test-plan.sh (/opsx-plan: plan.sh, spikes and spike-guard.sh in scratch repos and a scratch XDG_STATE_HOME).
   Otherwise verify by running install.sh and scripts in a scratch HOME and against a private tmux socket (tmux -L <name>),
   never the user's live session.
 

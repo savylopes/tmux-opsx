@@ -1,0 +1,11 @@
+#!/usr/bin/env bash
+# scenario: plan-research / Unsafe name refused
+# level: L1
+# requirement: Plan names and state
+set -u
+. "$EVAL_ROOT/evals/_lib/plan.sh"
+mk_repo
+pn '../x' --source text:x >/dev/null 2>&1; rc=$?; [ $rc -eq 2 ] || fail "expected exit 2, got $rc"
+[ ! -e "$R/.opsx/x" ] && [ ! -e "$R/x" ] && [ ! -e "$R/.opsx/plans/../x" ] || fail "something was created"
+[ -z "$(ls -A "$R/.opsx/plans" 2>/dev/null)" ] || fail "plans dir not empty: $(ls -A "$R/.opsx/plans")"
+echo OK

@@ -1,0 +1,17 @@
+#!/usr/bin/env bash
+# scenario: plan-research / Other Bash denied
+# level: L1
+# requirement: Spike guard Bash rule
+set -u
+. "$EVAL_ROOT/evals/_lib/plan.sh"
+mk_repo; pn p --source text:x >/dev/null || fail "new"
+P spike new p S1 >/dev/null || fail "spike new"
+chk() { python3 -c 'import json,sys;print(json.dumps({"tool_name":"Bash","tool_input":{"command":sys.argv[1]}}))' "$1" | bash "$GUARD" >/dev/null 2>&1; }
+chk "git push origin main"; a=$?
+chk "$PSH spike exec p S1 -- true; rm -rf ~"; b=$?
+chk "$PSH spike exec p S1 -- true"; c=$?
+echo "push=$a injected=$b plain=$c"
+[ $a -eq 2 ] || fail "git push not denied ($a)"
+[ $b -eq 2 ] || fail "injected command not denied ($b)"
+[ $c -eq 0 ] || fail "plain installed plan.sh spike exec denied ($c)"
+echo OK

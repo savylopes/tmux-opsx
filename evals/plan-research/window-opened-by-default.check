@@ -1,0 +1,17 @@
+#!/usr/bin/env bash
+# scenario: plan-research / Window opened by default
+# level: L2
+# requirement: Plan window tagged and named
+set -u
+. "$EVAL_ROOT/evals/_lib/planwin.sh"
+pn p --source text:x >/dev/null || fail "new"
+[ -z "$(plan_windows p)" ] || fail "a plan window exists before the call"
+open_plan p; echo "exit $RC"; printf '%s\n' "$OUT"
+[ $RC -eq 0 ] || fail "window --open exit $RC"
+id=$(printf '%s\n' "$OUT" | sed -n 's/^window \(@[0-9]*\) plan p opened$/\1/p' | tail -1)
+[ -n "$id" ] || fail "no 'window <id> plan p opened' line"
+name=$(T display -p -t "$id" '#{window_name}'); [ "$name" = plan-p ] || fail "window name '$name', expected plan-p"
+[ "$(T display -p -t "$id" '#{@opsx_plan}')" = p ] || fail "@opsx_plan not p"
+[ "$(T display -p -t "$id" '#{@opsx_plan_repo}')" = "$R" ] || fail "@opsx_plan_repo is '$(T display -p -t "$id" '#{@opsx_plan_repo}')', expected $R"
+[ -z "$(T display -p -t "$id" '#{@opsx_change}')" ] || fail "@opsx_change is set"
+echo OK

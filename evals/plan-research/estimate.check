@@ -1,0 +1,11 @@
+#!/usr/bin/env bash
+# scenario: plan-research / Estimate
+# level: L1
+# requirement: Worst-case estimate
+set -u
+. "$EVAL_ROOT/evals/_lib/plan.sh"
+out=$("$PSH" estimate settle --questions 4 --rounds 2) || fail "exit $?"
+[ "$(printf '%s' "$out" | tr -d '[:space:]')" = 24 ] || fail "expected 24, got '$out'"
+c=$("$PSH" estimate challenge --questions 4) || fail "challenge exit"
+[ "$(printf '%s' "$c" | tr -d '[:space:]')" = 8 ] || fail "challenge expected 8, got '$c'"
+echo OK

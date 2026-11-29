@@ -1,0 +1,13 @@
+#!/usr/bin/env bash
+# scenario: plan-research / Out-of-scope item set aside
+# level: L1
+# requirement: Scope check
+set -u
+. "$EVAL_ROOT/evals/_lib/plan.sh"
+mk_repo; pn p --source text:x >/dev/null || fail "new"
+P scope p Q6 out 'billing is out of scope in MED-43' || fail "scope exit $?"
+out=$(P status p); echo "$out"
+printf '%s' "$out" | grep -q 'Q6' || fail "Q6 not listed"
+printf '%s' "$out" | grep -q 'billing is out of scope in MED-43' || fail "reason not listed"
+printf '%s' "$out" | grep -Ei 'out.of.scope' | grep -q 'Q6' || fail "Q6 not on an out-of-scope line"
+echo OK

@@ -1,0 +1,25 @@
+#!/usr/bin/env bash
+# scenario: plan-research / Mode that cannot be restored
+# level: L2
+# requirement: Spike exec exact modes restored
+set -u
+. "$EVAL_ROOT/evals/_lib/plan.sh"
+mkdir -p "$EVAL_TMP/above"; R="$EVAL_TMP/above/repo"; mkdir -p "$R"
+git -C "$R" init -q . ; git -C "$R" config user.email e@e; git -C "$R" config user.name e
+echo hi > "$R/README.md"; git -C "$R" add README.md; git -C "$R" commit -qm init; cd "$R" || exit 1
+A="$EVAL_TMP/above"; old=$(stat -c %a "$A")
+pn p --source text:x >/dev/null || fail "new"
+wt=$(P spike new p S1 | tail -1); [ -d "$wt" ] || fail "no worktree"
+M="$R/.opsx/plans/p/spikes/S1"
+# a chmod on plan.sh's own PATH that refuses to touch $A; the exec uses the real one by absolute path
+REALCHMOD=$(command -v chmod)
+mkdir -p "$EVAL_TMP/shim"
+printf '#!/bin/sh\nfor a in "$@"; do [ "$a" = "%s" ] && exit 1; done\nexec %s "$@"\n' "$A" "$REALCHMOD" > "$EVAL_TMP/shim/chmod"; chmod +x "$EVAL_TMP/shim/chmod"
+PATH="$EVAL_TMP/shim:$PATH" "$PSH" spike exec p S1 -- "$REALCHMOD" 0500 "$A" >/dev/null 2>"$EVAL_TMP/err"; rc=$?
+now=$(stat -c %a "$A"); "$REALCHMOD" "$old" "$A"
+cat "$EVAL_TMP/err"; echo "exec exit $rc, mode after: $now (was $old)"
+[ "$now" = 500 ] || { echo "cannot make plan.sh fail to restore the mode here (mode $now after the exec)"; exit 77; }
+grep -qF "$A (NOT restored: was $old)" "$M/exec.log" || { cat "$M/exec.log"; fail "exec.log lacks '$A (NOT restored: was $old)'"; }
+grep -qF "$A (NOT restored: was $old)" "$M/execs.tsv" || fail "execs.tsv lacks the NOT restored entry"
+grep -Eq 'fix it by hand' "$EVAL_TMP/err" || fail "stderr does not say to fix it by hand"
+echo OK

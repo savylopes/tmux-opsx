@@ -1,0 +1,13 @@
+#!/usr/bin/env bash
+# scenario: plan-research / Spike cap
+# level: L1
+# requirement: Spike worktree creation
+set -u
+. "$EVAL_ROOT/evals/_lib/plan.sh"
+mk_repo; pn p --source text:x --max-spikes 1 >/dev/null || fail "new"
+P spike new p S1 >/dev/null || fail "first spike"
+n1=$(git -C "$R" worktree list | wc -l)
+P spike new p S2 >/dev/null 2>&1; rc=$?; [ $rc -ne 0 ] || fail "second spike allowed"
+[ "$(git -C "$R" worktree list | wc -l)" = "$n1" ] || fail "worktree count changed"
+ls "$XDG_STATE_HOME"/tmux-opsx/spikes/ | grep -q 'S2' && fail "S2 dir exists"
+echo OK

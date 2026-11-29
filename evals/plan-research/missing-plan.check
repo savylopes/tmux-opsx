@@ -1,0 +1,9 @@
+#!/usr/bin/env bash
+# scenario: plan-research / Missing plan
+# level: L1
+# requirement: Continue a plan
+set -u
+. "$EVAL_ROOT/evals/_lib/plan.sh"
+mk_repo
+P continue nope --budget 20 >/dev/null 2>&1; rc=$?; [ $rc -ne 0 ] || fail "exit 0 for a missing plan"
+echo OK

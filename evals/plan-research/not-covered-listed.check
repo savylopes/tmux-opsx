@@ -1,0 +1,12 @@
+#!/usr/bin/env bash
+# scenario: plan-research / Not covered listed
+# level: L1
+# requirement: Budget fit check
+set -u
+. "$EVAL_ROOT/evals/_lib/plan.sh"
+mk_repo; pn p --source text:x >/dev/null || fail "new"
+P uncovered p Q5 'budget: needs 18, left 7' || fail "uncovered exit $?"
+out=$(P status p); echo "$out"
+printf '%s' "$out" | grep -q 'Q5' || fail "Q5 not listed"
+printf '%s' "$out" | grep -q 'budget: needs 18, left 7' || fail "reason not listed"
+echo OK

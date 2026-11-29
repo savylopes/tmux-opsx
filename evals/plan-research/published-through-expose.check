@@ -1,0 +1,27 @@
+#!/usr/bin/env bash
+# scenario: plan-research / Published through expose
+# level: L1
+# requirement: Plan page published through expose
+set -u
+. "$EVAL_ROOT/evals/_lib/plan.sh"; . "$EVAL_ROOT/evals/_lib/planpage.sh"
+mk_repo; pn p --source text:x >/dev/null || fail "new"
+printf 'Goal' | P criterion add p G1 user >/dev/null
+cat > "$EVAL_TMP/expose-stub.sh" <<SH
+#!/usr/bin/env bash
+: > "$EVAL_TMP/expose.args"; for a in "\$@"; do printf '%s\n' "\$a" >> "$EVAL_TMP/expose.args"; done
+echo "https://plans--shop.example.test"
+SH
+chmod +x "$EVAL_TMP/expose-stub.sh"; export OPSX_EXPOSE_SH="$EVAL_TMP/expose-stub.sh"
+out=$(P page p 2>&1); rc=$?; printf '%s\n' "$out"; echo "exit $rc"; echo "--- stub args"; cat "$EVAL_TMP/expose.args"
+[ $rc -eq 0 ] || fail "page exit $rc"
+mapfile -t A < "$EVAL_TMP/expose.args"
+proj=$(basename "$R")
+[ "${A[0]:-}" = up ] || fail "first arg is '${A[0]:-}', expected up"
+[ "${A[1]:-}" = --dir ] && [ "${A[2]:-}" = "$(PAGES)" ] || fail "--dir is '${A[2]:-}', expected $(PAGES)"
+[ "${A[3]:-}" = --name ] && [ "${A[4]:-}" = plans ] || fail "--name plans missing"
+[ "${A[5]:-}" = --project ] && [ "${A[6]:-}" = "$proj" ] || fail "--project $proj missing (got '${A[6]:-}')"
+[ "${A[7]:-}" = --hide ] && [ "${A[8]:-}" = '*.sha256' ] || fail "--hide '*.sha256' missing"
+[ "${A[9]:-}" = --csp ] || fail "--csp missing"
+case "${A[10]:-}" in "default-src 'none';"*) ;; *) fail "policy does not start with default-src 'none'; : '${A[10]:-}'" ;; esac
+[ "$(printf '%s\n' "$out" | tail -1)" = "https://plans--shop.example.test/p/" ] || fail "last line is not the page URL"
+echo OK

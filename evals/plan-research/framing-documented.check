@@ -1,0 +1,12 @@
+#!/usr/bin/env bash
+# scenario: plan-research / Framing documented
+# level: L1
+# requirement: Plan input and framing
+set -u
+. "$EVAL_ROOT/evals/_lib/plan.sh"
+need_skill
+f=$(awk '/^### 1\. /{p=1;next} /^### 2\. /{p=0} p' "$SKILL"); [ -n "$f" ] || fail "no framing step"
+for w in 'change name' 'ticket' 'file' 'free text|text' 'conversation' 'goal' 'scope' 'open question' 'decision' 'spike'; do
+  printf '%s\n' "$f" | grep -Eiq "$w" || fail "framing step lacks '$w'"
+done
+echo OK

@@ -1,0 +1,12 @@
+#!/usr/bin/env bash
+# scenario: plan-research / Content documented
+# level: L1
+# requirement: Plan file content
+set -u
+. "$EVAL_ROOT/evals/_lib/plan.sh"
+need_skill
+c=$(awk '/^### 8\. /{p=1;next} /^### 9\. /{p=0} p' "$SKILL"); [ -n "$c" ] || fail "no plan file step"
+for w in 'source' 'linked run' 'budget' 'evidence' 'hypothesis' 'exit code' 'verdict' 'copied|files' 'conformance'; do
+  printf '%s\n' "$c" | grep -Eiq "$w" || fail "plan file step lacks '$w'"
+done
+echo OK

@@ -1,0 +1,11 @@
+#!/usr/bin/env bash
+# scenario: plan-research / Unknown run refused
+# level: L1
+# requirement: Runs are linked to the plan
+set -u
+. "$EVAL_ROOT/evals/_lib/plan.sh"
+mk_repo; pn p --source text:x >/dev/null || fail "new"
+before=$(P status p)
+P link p no-such-run >/dev/null 2>&1; rc=$?; [ $rc -ne 0 ] || fail "link of unknown run exited 0"
+after=$(P status p); [ "$before" = "$after" ] || fail "status changed after refused link"
+echo OK

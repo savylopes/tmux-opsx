@@ -1,0 +1,19 @@
+#!/usr/bin/env bash
+# scenario: plan-research / Unreadable refs.before stops spike done
+# level: L1
+# requirement: Spike repository changes reported
+set -u
+. "$EVAL_ROOT/evals/_lib/plan.sh"
+mk_repo; pn p --source text:x >/dev/null || fail "new"
+wt=$(P spike new p S1 | tail -1); [ -d "$wt" ] || fail "no worktree"
+M="$R/.opsx/plans/p/spikes/S1"
+[ -e "$M/refs.before" ] || fail "refs.before not recorded at spike new"
+rm -rf "$M/refs.before"; mkdir "$M/refs.before"
+out=$(P spike done p S1 --verdict confirmed 2>&1); rc=$?
+echo "exit $rc"; echo "$out"
+[ "$rc" = 2 ] || fail "expected exit 2, got $rc"
+echo "$out" | grep -Fq 'refs.before' || fail "output does not name refs.before"
+[ ! -e "$M/result.md" ] || fail "result.md was written"
+[ -d "$wt" ] || fail "worktree removed; spike not left open"
+git -C "$R" worktree list | grep -Fq "$wt" || fail "worktree no longer registered; spike not open"
+echo OK

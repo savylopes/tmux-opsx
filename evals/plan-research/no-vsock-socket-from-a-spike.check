@@ -1,0 +1,27 @@
+#!/usr/bin/env bash
+# scenario: plan-research / No vsock socket from a spike
+# level: L2
+# requirement: Spike exec sockets and processes
+set -u
+. "$EVAL_ROOT/evals/_lib/plan.sh"
+mk_repo; pn p --source text:x >/dev/null || fail "new"
+PY=$(command -v python3) || { echo "python3 missing"; exit 77; }
+wt=$(P spike new p S1 | tail -1); [ -d "$wt" ] || fail "no worktree"
+M="$R/.opsx/plans/p/spikes/S1"
+cat > "$wt/s.py" <<'PYEOF'
+import socket, errno
+def t(name, fam, typ):
+    try:
+        s = socket.socket(fam, typ); s.close(); print(name, "OK")
+    except OSError as e:
+        print(name, errno.errorcode.get(e.errno, e.errno))
+t("VSOCK", 40, socket.SOCK_STREAM)
+t("NETLINK", 16, socket.SOCK_RAW)
+t("INET", socket.AF_INET, socket.SOCK_STREAM)
+PYEOF
+out=$(P spike exec p S1 -- "$PY" s.py 2>&1); echo "exec exit $?"; printf '%s\n' "$out"
+grep -q '^sockets: inet only' "$M/exec.log" || { echo "host lacks: sockets: inet only"; cat "$M/exec.log"; exit 77; }
+grep -q '^VSOCK EAFNOSUPPORT' "$M/exec.log" || fail "AF_VSOCK did not fail with EAFNOSUPPORT"
+grep -q '^NETLINK EAFNOSUPPORT' "$M/exec.log" || fail "AF_NETLINK did not fail with EAFNOSUPPORT"
+grep -q '^INET OK' "$M/exec.log" || fail "AF_INET socket did not succeed"
+echo OK

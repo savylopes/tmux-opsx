@@ -1,0 +1,10 @@
+#!/usr/bin/env bash
+# scenario: plan-research / Follow-up rule documented
+# level: L1
+# requirement: Derived follow-ups
+set -u
+. "$EVAL_ROOT/evals/_lib/plan.sh"
+need_skill
+need_grep "$SKILL" 'derived:<round>|derived:' "derived:<round> source"
+need_grep "$SKILL" 'cite --' "cite -- check"
+echo OK

@@ -1,0 +1,22 @@
+#!/usr/bin/env bash
+# scenario: plan-research / Failing linked run
+# level: L1
+# requirement: Plan page with an unreadable run
+set -u
+. "$EVAL_ROOT/evals/_lib/plan.sh"; . "$EVAL_ROOT/evals/_lib/planpage.sh"
+mk_repo; pn p --source text:x >/dev/null || fail "new"
+printf 'Goal' | P criterion add p G1 user >/dev/null || fail "goal"
+R1=$(new_run $'Q1\topen\tconversation\tFirstBrokenQuestion?') || fail "run1"
+R2=$(new_run $'Q1\topen\tconversation\tSecondHealthyQuestion?') || fail "run2"
+[ -n "$R1" ] && [ -n "$R2" ] && [ "$R1" != "$R2" ] || fail "runs: '$R1' '$R2'"
+P link p "$R1" >/dev/null || fail "link1"; P link p "$R2" >/dev/null || fail "link2"
+M=$(find "$R/.opsx" -path "*$R1*" -name meta | head -1); echo "removing $M"
+[ -n "$M" ] && [ -f "$M" ] || fail "run meta not found"
+rm -f "$M"
+P page p >"$EVAL_TMP/out" 2>&1; rc=$?; cat "$EVAL_TMP/out"
+[ $rc -eq 0 ] || fail "page exit $rc"
+grep -q "# run unreadable: $R1" "$EVAL_TMP/out" || fail "no '# run unreadable: $R1' line"
+h=$(page_html p); [ -f "$h" ] || fail "no page"
+grep -qi 'run unreadable' "$h" || fail "page does not mark 'run unreadable'"
+grep -q 'SecondHealthyQuestion' "$h" || fail "healthy run's question missing"
+echo OK

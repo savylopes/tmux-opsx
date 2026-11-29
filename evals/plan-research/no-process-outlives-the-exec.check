@@ -1,0 +1,23 @@
+#!/usr/bin/env bash
+# scenario: plan-research / No process outlives the exec
+# level: L2
+# requirement: Spike exec sockets and processes
+set -u
+. "$EVAL_ROOT/evals/_lib/plan.sh"
+mk_repo; pn p --source text:x >/dev/null || fail "new"
+wt=$(P spike new p S1 | tail -1); [ -d "$wt" ] || fail "no worktree"
+M="$R/.opsx/plans/p/spikes/S1"
+LOG() { cat "$M/exec.log"; }
+need() { grep -q "^$1" "$M/exec.log" || { echo "host lacks: $1"; LOG; exit 77; }; }
+command -v setsid >/dev/null || { echo no setsid; exit 77; }
+sed -i "s/^timeout=.*/timeout=3/" "$M/spike.meta"
+printf '#!/bin/bash\nsetsid -f bash -c "sleep 2; echo survived > f1"\nexit 0\n' > "$wt/a.sh"
+printf '#!/bin/bash\n(sleep 5; echo survived > f2) &\nsleep 30\n' > "$wt/b.sh"
+P spike exec p S1 -- bash a.sh >/dev/null 2>&1
+need "processes: killed when the command ends"
+P spike exec p S1 -- bash b.sh >/dev/null 2>&1; echo "second exec exit $?"
+sleep 7
+[ ! -e "$wt/f1" ] || fail "setsid child survived"
+[ ! -e "$wt/f2" ] || fail "background child survived the timeout"
+grep -q 'processes: killed when the command ends' "$M/exec.log" || fail "log line missing"
+echo OK

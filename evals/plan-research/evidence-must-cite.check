@@ -1,0 +1,21 @@
+#!/usr/bin/env bash
+# scenario: plan-research / Evidence must cite
+# level: L1
+# requirement: Plan page notes and evidence
+set -u
+. "$EVAL_ROOT/evals/_lib/plan.sh"; . "$EVAL_ROOT/evals/_lib/planpage.sh"
+mk_repo; pn p --source text:x >/dev/null || fail "new"
+printf 'line one\nthe frob is here\n' > "$R/src.txt"; git add src.txt; git commit -qm s
+RUN=$(new_run "$(printf 'Q1\topen\tconversation\tWhat?')") || fail "run new"
+P link p "$RUN" >/dev/null || fail "link"
+P evidence p "$RUN:Q1" src.txt 2 'the frob is here' >/dev/null 2>&1; a=$?
+P evidence p "$RUN:Q1" src.txt 2 'text that is not in the file' >/dev/null 2>&1; b=$?
+echo "good exit $a, bad exit $b"
+[ $a -eq 0 ] || fail "cited excerpt refused (exit $a)"
+[ $b -ne 0 ] || fail "uncited excerpt accepted"
+ev=$(find "$R/.opsx/plans/p" -name evidence.tsv | head -1); [ -n "$ev" ] || fail "no evidence.tsv"
+cat "$ev"
+grep -qF 'the frob is here' "$ev" || fail "good excerpt not recorded"
+grep -qF 'not in the file' "$ev" && fail "bad excerpt recorded"
+[ "$(wc -l < "$ev")" = 1 ] || fail "evidence.tsv should hold exactly one record"
+echo OK

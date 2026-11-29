@@ -1,0 +1,11 @@
+#!/usr/bin/env bash
+# scenario: plan-research / Verdict line documented
+# level: L1
+# requirement: Spike agent result
+set -u
+. "$EVAL_ROOT/evals/_lib/plan.sh"
+f="$EVAL_ROOT/agents/opsx-spike.md"; [ -f "$f" ] || fail "agent missing"
+grep -Eq 'VERDICT: *confirmed *\| *refuted *\| *inconclusive' "$f" || fail "no VERDICT line definition"
+grep -Eiq 'exit code' "$f" || fail "exit codes not mentioned"
+grep -Eiq 'files' "$f" || fail "files not mentioned"
+echo OK

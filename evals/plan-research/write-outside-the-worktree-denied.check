@@ -1,0 +1,14 @@
+#!/usr/bin/env bash
+# scenario: plan-research / Write outside the worktree denied
+# level: L1
+# requirement: Spike guard on Claude Code
+set -u
+. "$EVAL_ROOT/evals/_lib/plan.sh"
+mk_repo; [ -f "$GUARD" ] || fail "guard missing"
+printf '{"tool_name":"Write","tool_input":{"file_path":"%s","content":"x"}}' "$EVAL_ROOT/README.md" | bash "$GUARD" >"$EVAL_TMP/o" 2>"$EVAL_TMP/e"; rc=$?
+cat "$EVAL_TMP/o" "$EVAL_TMP/e"
+[ $rc -eq 2 ] || fail "expected exit 2, got $rc"
+[ -s "$EVAL_TMP/e" ] || fail "no reason on stderr"
+printf 'not json' | bash "$GUARD" >/dev/null 2>&1; rc=$?; [ $rc -eq 2 ] || fail "unparseable input not denied (exit $rc)"
+printf '{"tool_name":"Read","tool_input":{"file_path":"/etc/hostname"}}' | bash "$GUARD" >/dev/null 2>&1; rc=$?; [ $rc -eq 0 ] || fail "Read denied (exit $rc)"
+echo OK

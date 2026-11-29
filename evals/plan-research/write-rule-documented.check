@@ -1,0 +1,16 @@
+#!/usr/bin/env bash
+# scenario: plan-research / Write rule documented
+# level: L1
+# requirement: Plan writes only its own files
+set -u
+. "$EVAL_ROOT/evals/_lib/plan.sh"
+need_skill
+need_grep "$SKILL" '\.opsx/plans/' ".opsx/plans/"
+need_grep "$SKILL" '\.opsx/questions/' ".opsx/questions/"
+need_grep "$SKILL" 'openspec new change' "openspec new change mention"
+need_grep "$SKILL" '(never|not|no)[^.]*openspec new change|openspec new change[^.]*(never|not)' "never runs openspec new change"
+need_grep "$SKILL" 'design\.md' "design.md not edited"
+need_grep "$SKILL" 'plan pages|pages directory|tmux-opsx/plans' "plan pages directory in the write rule"
+need_grep "$SKILL" '/fork. state|fork state|window.s /fork|agent-forks' "plan window fork state in the write rule"
+need_grep "$SKILL" '(never|not|no)[^.]*(/opsx:propose|opsx:propose)|(/opsx:propose|opsx:propose)[^.]*(never|not)' "never runs /opsx:propose itself"
+echo OK

@@ -1,0 +1,12 @@
+#!/usr/bin/env bash
+# scenario: plan-research / Output re-opened
+# level: L2
+# requirement: Spike exec devices and output
+set -u
+. "$EVAL_ROOT/evals/_lib/plan.sh"
+mk_repo; pn p --source text:x >/dev/null || fail "new"
+wt=$(P spike new p S1 | tail -1); [ -d "$wt" ] || fail "no worktree"
+out=$(P spike exec p S1 -- sh -c 'echo hi > /dev/stdout; echo rc=$?' 2>&1); echo "$out"
+printf '%s\n' "$out" | grep -qx 'hi' || fail "no hi line"
+printf '%s\n' "$out" | grep -qx 'rc=0' || fail "no rc=0 line"
+echo OK

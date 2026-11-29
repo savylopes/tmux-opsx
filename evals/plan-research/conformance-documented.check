@@ -1,0 +1,13 @@
+#!/usr/bin/env bash
+# scenario: plan-research / Conformance documented
+# level: L1
+# requirement: Independent conformance check
+set -u
+. "$EVAL_ROOT/evals/_lib/plan.sh"
+need_skill
+need_grep "$SKILL" 'challenge A|challenge-a' "challenge A stance"
+need_grep "$SKILL" 'per criterion|each criterion|every criterion' "one per criterion"
+need_grep "$SKILL" 'rationale' "rationale mention"
+need_grep "$SKILL" '(without|not|never|omit)[^.]*rationale|rationale[^.]*(not|never|omit|withheld)' "says rationale is withheld"
+need_grep "$SKILL" '(plan\.sh|\$PL)"? attack' "plan.sh attack"
+echo OK

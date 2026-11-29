@@ -1,0 +1,18 @@
+#!/usr/bin/env bash
+# scenario: plan-research / Total cap
+# level: L1
+# requirement: Spike copy caps
+set -u
+. "$EVAL_ROOT/evals/_lib/plan.sh"
+mk_repo; pn p --source text:x >/dev/null || fail "new"
+wt=$(P spike new p S1 | tail -1); [ -d "$wt" ] || fail "no worktree"
+M="$R/.opsx/plans/p/spikes/S1"
+need() { grep -q "^$1" "$M/exec.log" || { echo "host lacks: $1"; cat "$M/exec.log"; exit 77; }; }
+for i in $(seq 1 2005); do echo "$i" > "$wt/f$i"; done
+P spike done p S1 --verdict confirmed >/dev/null 2>&1 || fail "done"
+n=$(find "$M" -type f -name 'f[0-9]*' | wc -l); echo "copied=$n"
+[ "$n" -le 2000 ] || fail "copied more than 2000 files: $n"
+[ "$n" -ge 1999 ] || fail "copied far fewer than the cap: $n"
+grep -Eq '5 more files' "$M/result.md" || { grep -n -A3 'Not copied' "$M/result.md"; fail "result.md does not say 5 more files not copied"; }
+grep -q 'Not copied' "$M/result.md" || fail "no Not copied section"
+echo OK

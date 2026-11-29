@@ -1,0 +1,14 @@
+#!/usr/bin/env bash
+# scenario: plan-research / Timeout
+# level: L1
+# requirement: Spike exec runs the command
+set -u
+. "$EVAL_ROOT/evals/_lib/plan.sh"
+mk_repo; pn p --source text:x >/dev/null || fail "new"
+P spike new p S1 --timeout 1 >/dev/null || fail "spike new"
+t0=$(date +%s); P spike exec p S1 -- sleep 5 >/dev/null 2>&1; rc=$?; t1=$(date +%s)
+[ $rc -eq 124 ] || fail "expected 124, got $rc"
+[ $((t1-t0)) -lt 5 ] || fail "took $((t1-t0))s, timeout not enforced"
+log=$(find "$R/.opsx/plans/p" -name 'exec.log' | head -1); [ -n "$log" ] || fail "no exec.log"
+grep -Eiq 'timeout|timed out|124' "$log" || fail "log does not record the timeout: $(cat "$log")"
+echo OK

@@ -1,0 +1,15 @@
+#!/usr/bin/env bash
+# scenario: plan-research / Local only without expose
+# level: L1
+# requirement: Plan page local only
+set -u
+. "$EVAL_ROOT/evals/_lib/plan.sh"; . "$EVAL_ROOT/evals/_lib/planpage.sh"
+mk_repo; pn p --source text:x >/dev/null || fail "new"
+printf 'Goal' | P criterion add p G1 user >/dev/null
+export OPSX_EXPOSE_SH=/nonexistent/expose.sh
+out=$(P page p 2>&1); rc=$?; printf '%s\n' "$out"; echo "exit $rc"
+[ $rc -eq 0 ] || fail "page exit $rc"
+printf '%s\n' "$out" | grep -q '# local only' || fail "no '# local only' note"
+last=$(printf '%s\n' "$out" | tail -1); [ -f "$last" ] || fail "last line '$last' is not an existing file"
+[ "$last" = "$(page_html p)" ] || fail "last line is not the page's path"
+echo OK

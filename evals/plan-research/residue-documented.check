@@ -1,0 +1,12 @@
+#!/usr/bin/env bash
+# scenario: plan-research / Residue documented
+# level: L1
+# requirement: Checkpoint 2 resolves the residue
+set -u
+. "$EVAL_ROOT/evals/_lib/plan.sh"
+need_skill
+c=$(awk '/^### 7\. /{p=1;next} /^### 8\. /{p=0} p' "$SKILL"); [ -n "$c" ] || fail "no checkpoint 2 step"
+for w in 'needs-human' 'contested' 'skipped spike|spike[^.]*skip' 'accept' 'research more' 'out of scope'; do
+  printf '%s\n' "$c" | grep -Eiq "$w" || fail "checkpoint 2 lacks '$w'"
+done
+echo OK

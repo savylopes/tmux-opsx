@@ -1,0 +1,30 @@
+#!/usr/bin/env bash
+# scenario: plan-research / Exact modes restored
+# level: L2
+# requirement: Spike exec exact modes restored
+set -u
+. "$EVAL_ROOT/evals/_lib/plan.sh"
+mkdir -p "$EVAL_TMP/above"; R="$EVAL_TMP/above/repo"; mkdir -p "$R"
+git -C "$R" init -q . ; git -C "$R" config user.email e@e; git -C "$R" config user.name e
+echo hi > "$R/README.md"; git -C "$R" add README.md; git -C "$R" commit -qm init; cd "$R" || exit 1
+pn p --source text:x >/dev/null || fail "new"
+wt=$(P spike new p S1 | tail -1); [ -d "$wt" ] || fail "no worktree"
+M="$R/.opsx/plans/p/spikes/S1"
+CH=$(command -v chmod)
+SRP=$(dirname "$wt"); PARENT=$(dirname "$SRP")
+i=0
+try() { # try <path> <mode> <label>: the exec chmods <path>; its mode must be as before
+  local path=$1 mode=$2 label=$3 before after
+  before=$(stat -c %a "$path"); i=$((i+1))
+  P spike exec p S1 -- "$CH" "$mode" "$path" >/dev/null 2>&1
+  after=$(stat -c %a "$path" 2>/dev/null); "$CH" "$before" "$path" 2>/dev/null
+  echo "$label: $before -> exec chmod $mode -> $after"
+  [ "$after" = "$before" ] || fail "$label: mode $after after the exec, expected $before"
+  [ "$(sed -n "${i}p" "$M/execs.tsv" | grep -c 'warning: modes restored')" = 1 ] || { cat "$M/execs.tsv"; fail "$label: execs.tsv does not flag exec $i with 'warning: modes restored'"; }
+}
+try "$M/spike.meta" 0666 spike.meta
+try "$M/exec.log" 0666 exec.log
+try "$R" 0777 checkout
+try "$R/.git" 000 checkout-.git
+try "$PARENT" 000 parent-of-spikes-root
+echo OK

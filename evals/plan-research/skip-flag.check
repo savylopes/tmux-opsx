@@ -1,0 +1,10 @@
+#!/usr/bin/env bash
+# scenario: plan-research / Skip flag
+# level: L2
+# requirement: Plan installation
+set -u
+. "$EVAL_ROOT/evals/_lib/plan.sh"
+. "$EVAL_ROOT/evals/_lib/install.sh"
+run_install --skip-plan >"$EVAL_TMP/inst.log" 2>&1 || { tail -20 "$EVAL_TMP/inst.log"; fail "install exit $?"; }
+f=$(find "$HOME" -name 'opsx-plan' -o -name 'opsx-spike.*' -o -name 'ops-spike.*' 2>/dev/null); [ -z "$f" ] || fail "found: $f"
+echo OK

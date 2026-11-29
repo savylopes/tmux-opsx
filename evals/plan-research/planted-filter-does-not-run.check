@@ -1,0 +1,28 @@
+#!/usr/bin/env bash
+# scenario: plan-research / Planted filter does not run
+# level: L2
+# requirement: Spike done does not trust the worktree
+set -u
+. "$EVAL_ROOT/evals/_lib/plan.sh"
+mk_repo; pn p --source text:x >/dev/null || fail "new"
+wt=$(P spike new p S1 | tail -1); [ -d "$wt" ] || fail "no worktree"
+M="$R/.opsx/plans/p/spikes/S1"
+need() { grep -q "^$1" "$M/exec.log" || { echo "host lacks: $1"; cat "$M/exec.log"; exit 77; }; }
+mark="$EVAL_TMP/MARKER"
+cat > "$wt/plant.sh" <<EOS
+#!/bin/bash
+git init -q sub && cd sub
+git config user.email e@e; git config user.name e
+git config filter.x.clean "touch $mark; cat"
+echo '* filter=x' > .gitattributes
+echo data > a.txt
+cd .. && git config filter.x.clean "touch $mark; cat" 2>/dev/null
+echo '* filter=x' > .gitattributes
+exit 0
+EOS
+P spike exec p S1 -- bash plant.sh >/dev/null 2>&1; echo "exec exit $?"
+rm -f "$mark"
+P spike done p S1 --verdict inconclusive >"$EVAL_TMP/done.out" 2>&1; echo "done exit $?"; cat "$EVAL_TMP/done.out" | head
+[ ! -e "$mark" ] || fail "filter ran: marker exists"
+grep -q '^done: git status ran' "$R/.opsx/plans/p/spikes/S1/result.md" || fail "no 'done: git status ran' line"
+echo OK

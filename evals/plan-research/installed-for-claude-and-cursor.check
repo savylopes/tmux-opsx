@@ -1,0 +1,17 @@
+#!/usr/bin/env bash
+# scenario: plan-research / Installed for Claude and Cursor
+# level: L2
+# requirement: Spike agent on Claude Code and Cursor
+set -u
+. "$EVAL_ROOT/evals/_lib/plan.sh"
+. "$EVAL_ROOT/evals/_lib/install.sh"
+run_install >"$EVAL_TMP/inst.log" 2>&1 || { tail -20 "$EVAL_TMP/inst.log"; fail "install exit $?"; }
+a="$HOME/.claude/agents/opsx-spike.md"; [ -f "$a" ] || fail "claude agent missing"
+g="$HOME/.claude/skills/opsx-plan/spike-guard.sh"
+grep -qF "$g" "$a" || fail "agent does not name $g"
+grep -Eq '^model: *[a-z]' "$a" || fail "no model line"
+exp=$(sed -n 's/^claude\.spike *= *//p;s/^claude\.spike: *//p' "$EVAL_ROOT/agents/models.conf" | head -1)
+echo "models.conf claude.spike=${exp:-<none>}"
+[ -f "$HOME/.cursor/agents/opsx-spike.md" ] || fail "cursor agent missing"
+sed -n '1,/^---$/!{/^---$/q;p}' "$HOME/.cursor/agents/opsx-spike.md" | grep -Eq '^hooks:' && fail "cursor agent carries a hooks: frontmatter"
+echo OK

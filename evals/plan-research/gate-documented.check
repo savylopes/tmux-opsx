@@ -1,0 +1,12 @@
+#!/usr/bin/env bash
+# scenario: plan-research / Gate documented
+# level: L1
+# requirement: Propose command only when ready
+set -u
+. "$EVAL_ROOT/evals/_lib/plan.sh"
+need_skill
+need_grep "$SKILL" '/opsx:propose <name> -- plan in \.opsx/plans/<name>\.md' "propose command"
+need_grep "$SKILL" 'plan\.sh"? ready|ready' "ready gate"
+need_grep "$SKILL" 'blocking' "blocking criteria"
+need_grep "$SKILL" -- '--continue' "--continue"
+echo OK

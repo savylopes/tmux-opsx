@@ -1,0 +1,11 @@
+#!/usr/bin/env bash
+# scenario: plan-research / Unsafe item id refused
+# level: L1
+# requirement: User answers are citable
+set -u
+. "$EVAL_ROOT/evals/_lib/plan.sh"
+mk_repo; pn med-43 --source text:x >/dev/null || fail "new"
+printf 'x' | P answer med-43 '../Q3' >/dev/null 2>&1; rc=$?; [ $rc -eq 2 ] || fail "expected 2, got $rc"
+[ ! -e "$R/.opsx/plans/med-43/Q3.md" ] && [ ! -e "$R/.opsx/plans/Q3.md" ] || fail "file written"
+[ -z "$(find "$R/.opsx/plans/med-43/answers" -type f 2>/dev/null)" ] || fail "answers dir has files"
+echo OK

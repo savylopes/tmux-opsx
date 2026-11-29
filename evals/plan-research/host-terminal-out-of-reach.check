@@ -1,0 +1,29 @@
+#!/usr/bin/env bash
+# scenario: plan-research / Host terminal out of reach
+# level: L2
+# requirement: Spike exec devices and output
+set -u
+. "$EVAL_ROOT/evals/_lib/plan.sh"
+mk_repo; pn p --source text:x >/dev/null || fail "new"
+wt=$(P spike new p S1 | tail -1); [ -d "$wt" ] || fail "no worktree"
+abi=$(python3 -I "$EVAL_ROOT/skills/opsx-plan/spike-sandbox.py" probe 2>/dev/null | sed -n 's/^landlock=//p')
+[ "${abi:-0}" -ge 1 ] || { echo "host has no Landlock"; exit 77; }
+python3 - "$PSH" <<'PY'
+import os, pty, subprocess, sys, termios
+psh = sys.argv[1]
+m, s = pty.openpty()
+name = os.ttyname(s)
+before = termios.tcgetattr(s)
+code = ("import os,sys\n"
+        "try:\n os.open(%r, os.O_RDONLY); print('opened')\n"
+        "except OSError as e:\n print('errno', e.errno)\n") % name
+r = subprocess.run([psh, "spike", "exec", "p", "S1", "--", "python3", "-c", code],
+                   capture_output=True, text=True, stdin=subprocess.DEVNULL)
+print("slave", name); print(r.stdout, r.stderr)
+after = termios.tcgetattr(s)
+if "errno 13" not in r.stdout:
+    print("FAIL: expected EACCES (errno 13) opening", name); sys.exit(1)
+if before != after:
+    print("FAIL: terminal modes changed"); sys.exit(1)
+print("OK")
+PY

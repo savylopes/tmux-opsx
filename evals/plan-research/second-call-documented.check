@@ -1,0 +1,13 @@
+#!/usr/bin/env bash
+# scenario: plan-research / Second call documented
+# level: L1
+# requirement: Plan window on a second call
+set -u
+. "$EVAL_ROOT/evals/_lib/plan.sh"
+need_skill
+# literal reading of the scenario: the skill must say each of the four things
+need_grep "$SKILL" 'second[^.]*/opsx-plan|/opsx-plan[^.]*(a second time|again)|call(ed)? again|second call' "a second /opsx-plan selects the live window"
+need_grep "$SKILL" -- '--continue[^.]*(live|existing) window|(live|existing) window[^.]*--continue' "--continue selects the live window"
+need_grep "$SKILL" -- '--continue[^.]*(opens?|open a|new window)[^.]*(gone|no longer|closed|not live|no (live )?window)|(gone|closed|no (live )?window)[^.]*--continue[^.]*(opens?|new window)' "--continue opens a window when the old one is gone"
+need_grep "$SKILL" '[Nn]ever type into a pane|nothing is typed|never types' "nothing is typed into a pane"
+echo OK

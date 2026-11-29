@@ -1,0 +1,12 @@
+#!/usr/bin/env bash
+# scenario: plan-research / Derived criteria documented
+# level: L1
+# requirement: Criteria sources
+set -u
+. "$EVAL_ROOT/evals/_lib/plan.sh"
+need_skill
+need_grep "$SKILL" 'acceptance criteria' "acceptance criteria source"
+need_grep "$SKILL" 'Definition of Done' "Definition of Done"
+need_grep "$SKILL" '\[derived criterion\]' "[derived criterion] tag"
+need_grep "$SKILL" 'conversation' "conversation source"
+echo OK

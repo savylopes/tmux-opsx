@@ -1,0 +1,10 @@
+#!/usr/bin/env bash
+# scenario: plan-research / Plan row in the reference
+# level: L1
+# requirement: Plan coverage mode
+set -u
+. "$EVAL_ROOT/evals/_lib/plan.sh"
+f="$EVAL_ROOT/skills/opsx-questions/reference.md"; [ -f "$f" ] || fail "reference.md missing"
+grep -E '^ *\|[^|]*\bplan\b[^|]*\|' "$f" | grep -Eq 'open' || fail "no plan row"
+grep -E '^ *\|[^|]*\bplan\b[^|]*\|' "$f" | grep -Eq 'decision' || fail "plan row lacks decision"
+echo OK

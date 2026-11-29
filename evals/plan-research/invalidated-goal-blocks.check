@@ -1,0 +1,17 @@
+#!/usr/bin/env bash
+# scenario: plan-research / Invalidated goal blocks
+# level: L1
+# requirement: Goal must not be invalidated
+set -u
+. "$EVAL_ROOT/evals/_lib/plan.sh"
+mk_repo; pn p --source text:x >/dev/null || fail "new"
+printf 'goal' | P criterion add p G1 text || fail g1
+printf 'one' | P criterion add p C1 text || fail c1
+printf 'two' | P criterion add p C2 text || fail c2
+P cover p C1 Q1 covered || fail cover; P cover p C2 Q2 covered || fail cover
+P ready p >/dev/null 2>&1 || fail "not ready before attack"
+P attack p G1 invalidated || fail attack
+out=$(P ready p 2>&1); rc=$?; echo "$out"
+[ $rc -eq 1 ] || fail "expected exit 1, got $rc"
+printf '%s\n' "$out" | grep -q 'G1' || fail "G1 not printed"
+echo OK

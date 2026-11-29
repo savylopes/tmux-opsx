@@ -1,0 +1,28 @@
+#!/usr/bin/env bash
+# scenario: plan-research / Page without explain's template
+# level: L2
+# requirement: Plan page always in explain's design
+set -u
+. "$EVAL_ROOT/evals/_lib/plan.sh"; . "$EVAL_ROOT/evals/_lib/planpage.sh"
+. "$EVAL_ROOT/evals/_lib/install.sh"
+run_install --skip-explain >"$EVAL_TMP/inst.log" 2>&1 || { tail -20 "$EVAL_TMP/inst.log"; fail "install exit $?"; }
+D="$HOME/.claude/skills/opsx-plan"
+[ -x "$D/plan.sh" ] || fail "installed plan.sh missing"
+[ ! -e "$HOME/.claude/skills/explain" ] || fail "explain was installed despite --skip-explain"
+mk_repo; "$D/plan.sh" new p --source text:x >/dev/null || fail "new"
+printf 'Goal' | "$D/plan.sh" criterion add p G1 user >/dev/null || fail "goal"
+out=$("$D/plan.sh" page p 2>&1); rc=$?
+echo "exit $rc"; printf '%s\n' "$out" | head -20
+[ $rc -eq 0 ] || fail "page exit $rc"
+h=$(page_html p); [ -s "$h" ] || fail "no page at $h"
+grep -q '<style' "$h" || fail "no <style>"
+grep -qiE '<link[^>]*fonts' "$h" || fail "no fonts link"
+grep -qE '<script' "$h" || fail "no reload script"
+# the template's style block must appear verbatim in the page
+python3 - "$D/page-template.md" "$h" <<'PY' || fail "style block differs from template"
+import re,sys
+t=open(sys.argv[1]).read(); p=open(sys.argv[2]).read()
+m=re.search(r'<style>.*?</style>',t,re.S); assert m, "template has no style"
+assert m.group(0) in p, "style block not verbatim"
+PY
+echo OK

@@ -1,0 +1,18 @@
+#!/usr/bin/env bash
+# scenario: plan-research / Environment scrubbed
+# level: L2
+# requirement: Spike exec confinement
+set -u
+. "$EVAL_ROOT/evals/_lib/plan.sh"
+mk_repo; pn p --source text:x >/dev/null || fail "new"
+wt=$(P spike new p S1 | tail -1); [ -d "$wt" ] || fail "no worktree"
+M="$R/.opsx/plans/p/spikes/S1"
+LOG() { cat "$M/exec.log"; }
+need() { grep -q "^$1" "$M/exec.log" || { echo "host lacks: $1"; LOG; exit 77; }; }
+export SSH_AUTH_SOCK=/tmp/x.sock TMUX=/tmp/t,1,0 GITHUB_TOKEN=sekrit-token-123 MY_TOKEN=sekrit-token-123
+out=$(P spike exec p S1 -- env 2>&1); echo "$out"
+for k in SSH_AUTH_SOCK TMUX GITHUB_TOKEN MY_TOKEN sekrit-token-123; do printf '%s\n' "$out" | grep -q "$k" && fail "$k leaked"; done
+h=$(printf '%s\n' "$out" | sed -n 's/^HOME=//p' | head -1); [ -n "$h" ] || fail "no HOME"
+case "$h" in "$wt"*|"$R/.opsx"*) fail "HOME inside worktree or plans: $h";; esac
+[ ! -e "$h" ] || fail "scratch HOME $h still exists"
+echo OK

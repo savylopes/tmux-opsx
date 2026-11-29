@@ -1,0 +1,17 @@
+#!/usr/bin/env bash
+# scenario: plan-research / Name previewed
+# level: L1
+# requirement: Plan name preview
+set -u
+. "$EVAL_ROOT/evals/_lib/plan.sh"
+mk_repo
+pn med-43 --source ticket:MED-43 >/dev/null || fail "new"
+before=$(find "$R/.opsx" | LC_ALL=C sort | xargs -d '\n' stat -c '%n %s %Y' 2>/dev/null | md5sum)
+a=$(P name med-43 --source ticket:MED-43 2>&1); echo "same source: $a"
+b=$(P name med-43 --source text:other 2>&1); echo "other source: $b"
+[ "$a" = "med-43 exists" ] || fail "expected 'med-43 exists', got '$a'"
+[ "$b" = "med-43-2 new" ] || fail "expected 'med-43-2 new', got '$b'"
+after=$(find "$R/.opsx" | LC_ALL=C sort | xargs -d '\n' stat -c '%n %s %Y' 2>/dev/null | md5sum)
+[ "$before" = "$after" ] || fail ".opsx changed"
+[ ! -e "$R/.opsx/plans/med-43-2" ] && [ ! -e "$R/.opsx/plans/med-43-2.md" ] || fail "med-43-2 was created"
+echo OK

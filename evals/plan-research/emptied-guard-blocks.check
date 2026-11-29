@@ -1,0 +1,22 @@
+#!/usr/bin/env bash
+# scenario: plan-research / Emptied guard blocks
+# level: L2
+# requirement: Spike hook fails closed
+set -u
+. "$EVAL_ROOT/evals/_lib/plan.sh"
+. "$EVAL_ROOT/evals/_lib/install.sh"
+run_install >"$EVAL_TMP/inst.log" 2>&1 || { tail -20 "$EVAL_TMP/inst.log"; fail "install exit $?"; }
+a="$HOME/.claude/agents/opsx-spike.md"; g="$HOME/.claude/skills/opsx-plan/spike-guard.sh"
+[ -f "$a" ] && [ -f "$g" ] || fail "agent or guard not installed"
+cmd=$(grep -E '^ *command:' "$a" | head -1 | sed 's/^ *command: *//')
+cmd=$(python3 -c 'import sys,json;s=sys.argv[1]
+if s.startswith("\""): s=json.loads(s)
+elif s.startswith("\x27"): s=s[1:-1].replace("\x27\x27","\x27")
+print(s)' "$cmd")
+echo "hook command: $cmd"
+payload='{"tool_name":"Bash","tool_input":{"command":"true"}}'
+: > "$g"
+printf '%s' "$payload" | bash -c "$cmd" >/dev/null 2>&1; rc=$?
+echo "emptied guard: hook exit $rc"
+[ $rc -eq 2 ] || fail "expected exit 2, got $rc"
+echo OK

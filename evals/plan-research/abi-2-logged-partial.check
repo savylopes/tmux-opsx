@@ -1,0 +1,25 @@
+#!/usr/bin/env bash
+# scenario: plan-research / ABI 2 logged partial
+# level: L2
+# requirement: Spike filesystem below Landlock ABI 3
+set -u
+. "$EVAL_ROOT/evals/_lib/plan.sh"
+mk_repo; pn p --source text:x >/dev/null || fail "new"
+wt=$(P spike new p S1 | tail -1); [ -d "$wt" ] || fail "no worktree"
+M="$R/.opsx/plans/p/spikes/S1"
+# Simulate a host with Landlock ABI 2: a python3 shim answers the sandbox probe
+# with landlock=2 and passes every other call to the real python3.
+real=$(command -v python3) || exit 77
+mkdir -p "$EVAL_TMP/shim"
+cat > "$EVAL_TMP/shim/python3" <<S
+#!/bin/sh
+for a in "\$@"; do [ "\$a" = probe ] && { echo landlock=2; echo seccomp=yes; exit 0; }; done
+exec "$real" "\$@"
+S
+chmod +x "$EVAL_TMP/shim/python3"
+export PATH="$EVAL_TMP/shim:$PATH"
+P spike exec p S1 -- true >/dev/null 2>&1; echo "exec exit $?"
+cat "$M/exec.log"
+grep -qF 'filesystem: partial (landlock ABI 2 lacks truncate)' "$M/exec.log" || fail "filesystem partial line missing"
+grep -E '^isolation: partial' "$M/exec.log" | grep -qi 'filesystem' || fail "isolation: partial line does not name the filesystem"
+echo OK

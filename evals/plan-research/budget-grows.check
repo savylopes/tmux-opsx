@@ -1,0 +1,13 @@
+#!/usr/bin/env bash
+# scenario: plan-research / Budget grows
+# level: L1
+# requirement: Continue a plan
+set -u
+. "$EVAL_ROOT/evals/_lib/plan.sh"
+mk_repo; pn p --source text:x --budget 40 >/dev/null || fail "new"
+P continue p --budget 20 >/dev/null || fail "continue exit $?"
+out=$(P budget p); echo "$out"
+printf '%s' "$out" | grep -q 'budget=60' || fail "expected budget=60"
+P uncovered p Q1 'r' >/dev/null; c=$(P continue p --budget 5); printf '%s' "$c" | grep -q Q1 || fail "continue did not hand back Q1: $c"
+P status p | grep -q 'Q1' && fail "Q1 still not-covered after continue"
+echo OK

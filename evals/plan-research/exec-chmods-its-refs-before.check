@@ -1,0 +1,19 @@
+#!/usr/bin/env bash
+# scenario: plan-research / Exec chmods its refs.before
+# level: L2
+# requirement: Spike exec always logged
+set -u
+. "$EVAL_ROOT/evals/_lib/plan.sh"
+mk_repo; git -C "$R" branch feature
+pn p --source text:x >/dev/null || fail "new"
+wt=$(P spike new p S1 | tail -1); [ -d "$wt" ] || fail "no worktree"
+M="$R/.opsx/plans/p/spikes/S1"
+P spike exec p S1 -- sh -c "chmod 000 '$M/refs.before'" >/dev/null 2>&1; echo "exec exit $?"
+git -C "$R" branch -D feature >/dev/null || fail "delete feature"
+P spike done p S1 --verdict confirmed 2>&1; echo "done exit $?"
+r="$M/result.md"; [ -f "$r" ] || fail "result.md missing"
+cat "$r"
+awk '/^## Repository changes/{f=1;next} /^## /{f=0} f' "$r" | grep -Fq 'ref deleted: refs/heads/feature' || fail "deleted ref not listed"
+grep -Fq 'warning: modes restored' "$r" || fail "result.md lacks 'warning: modes restored'"
+grep -Fq 'warning: modes restored' "$M/execs.tsv" || fail "execs.tsv lacks 'warning: modes restored'"
+echo OK

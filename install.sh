@@ -82,6 +82,18 @@
 #                                   -> ~/.config/opencode/agents/ops-researcher.md (edit, bash,
 #                                      task, todowrite: deny)
 #                                   -> ~/.gemini/agents/opsx-researcher.md (read and web tools only)
+#   8g. /opsx-plan unless --skip-plan:
+#                                   -> ~/.claude/skills/opsx-plan/  (and the other five skill
+#                                      dirs; plan.sh, plan-page.py, spike-guard.sh, spike-sandbox.py, page-template.md (explain's page template, copied even with --skip-explain); plans live in each repo's
+#                                      git-ignored .opsx/plans/, spike worktrees in
+#                                      ~/.local/state/tmux-opsx/spikes/, plan pages in ~/.local/state/tmux-opsx/plans/, never touched here)
+#      + ops-spike (one approved proof of concept per spike, model: claude.spike)
+#                                   -> ~/.claude/agents/opsx-spike.md (a PreToolUse hook runs
+#                                      opsx-plan/spike-guard.sh on Write, Edit and Bash)
+#                                   -> ~/.cursor/agents/opsx-spike.md (no hook on Cursor)
+#                                   -> ~/.config/opencode/agents/ops-spike.md (bash: only
+#                                      plan.sh spike exec)
+#                                      (none for Codex and Gemini: the parent runs the spike)
 #   9. the /expose skill + proxy   ONLY with --expose-domain <domain>:
 #                                   -> ~/.claude/skills/expose/  (and the other five
 #                                      skill dirs, like /fork; expose.sh)
@@ -152,6 +164,7 @@
 #   --skip-pr          Don't install the /opsx-pr skill
 #   --skip-task        Don't install the /opsx-task skill
 #   --skip-questions   Don't install /opsx-answer, /opsx-challenge, /opsx-settle or ops-researcher
+#   --skip-plan        Don't install /opsx-plan or ops-spike
 #   --skip-init        Don't install the opsx command or the /opsx-init skill
 #   --skip-restore     Don't install the session restore hook or the ~/.tmux.conf block
 #   --restore-at-boot  Also start tmux (and the restore) at system start through
@@ -187,6 +200,7 @@ SKIP_REVIEW=0
 SKIP_PR=0
 SKIP_TASK=0
 SKIP_QUESTIONS=0
+SKIP_PLAN=0
 SKIP_INIT=0
 SKIP_RESTORE=0
 RESTORE_AT_BOOT=0
@@ -226,6 +240,7 @@ while [ $# -gt 0 ]; do
     --skip-pr)       SKIP_PR=1; shift ;;
     --skip-task)     SKIP_TASK=1; shift ;;
     --skip-questions) SKIP_QUESTIONS=1; shift ;;
+    --skip-plan)     SKIP_PLAN=1; shift ;;
     --skip-init)     SKIP_INIT=1; shift ;;
     --skip-restore)  SKIP_RESTORE=1; shift ;;
     --restore-at-boot) RESTORE_AT_BOOT=1; shift ;;
@@ -675,6 +690,7 @@ OPENCODE_INIT_SKILLS_DIR=$OPENCODE_CONFIG_DIR/skills/opsx-init
 GEMINI_INIT_SKILLS_DIR=$GEMINI_HOME_DIR/skills/opsx-init
 # /opsx-answer, /opsx-challenge, /opsx-settle and their shared opsx-questions folder.
 QUESTIONS_SKILLS="opsx-questions opsx-answer opsx-challenge opsx-settle"
+PLAN_SKILL_FILES="SKILL.md plan.sh plan-page.py spike-guard.sh spike-sandbox.py"
 # The launcher marks itself with this line; uninstall removes only marked files.
 OPSX_LAUNCHER_MARK='# tmux-opsx launcher'
 CODEX_AGENTS_MD=$CODEX_HOME_DIR/AGENTS.md
@@ -2326,25 +2342,39 @@ agent_model_for() {
 
 # Claude Code agent: the source file with its frontmatter `model:` set to $3.
 # $4 (optional): absolute path of the agent's guard hook (monitor-guard.sh for
-# ops-pr-monitor, webfetch-guard.sh for ops-researcher), written into the
+# ops-pr-monitor, webfetch-guard.sh for ops-researcher, spike-guard.sh for
+# ops-spike), written into the
 # frontmatter hook `command:` that names a guard (shell-quoted, inside a YAML
-# single-quoted string).
+# single-quoted string). A source command of the form
+# "bash <guard> || exit 2" keeps that form: a guard that cannot be
+# run (its mode changed, say) then blocks the tool call (exit 2) instead of
+# failing open with another exit code. The ops-spike form
+# 'test "$(bash <guard>)" = allow || exit 2' also blocks when the guard was
+# emptied or cut short (it prints allow only when it allows the call).
 install_claude_agent() {
-  local src=$1 dest=$2 model=${3:-inherit} guard=${4:-} gq="" tmp
+  local src=$1 dest=$2 model=${3:-inherit} guard=${4:-} gq="" gqc="" gqt="" tmp
   tmp=$(mktemp 2>/dev/null || mktemp -t tmuxopsx) || die "could not create a temp file"
   if [ -n "$guard" ]; then
     local sq="'"
     gq=$(printf '%q' "$guard")
+    gqc="bash $gq || exit 2"
+    gqt="test \"\$(bash $gq)\" = allow || exit 2"
     gq="$sq${gq//$sq/$sq$sq}$sq"
+    gqc="$sq${gqc//$sq/$sq$sq}$sq"
+    gqt="$sq${gqt//$sq/$sq$sq}$sq"
   fi
   # ENVIRON, not -v: awk -v would expand backslash escapes in the value.
-  OPSX_AGENT_MODEL="$model" OPSX_AGENT_GUARD="$gq" awk '
-    BEGIN { m = ENVIRON["OPSX_AGENT_MODEL"]; g = ENVIRON["OPSX_AGENT_GUARD"] }
+  OPSX_AGENT_MODEL="$model" OPSX_AGENT_GUARD="$gq" OPSX_AGENT_GUARD_CLOSED="$gqc" OPSX_AGENT_GUARD_TOKEN="$gqt" awk '
+    BEGIN { m = ENVIRON["OPSX_AGENT_MODEL"]; g = ENVIRON["OPSX_AGENT_GUARD"]; gc = ENVIRON["OPSX_AGENT_GUARD_CLOSED"]; gt = ENVIRON["OPSX_AGENT_GUARD_TOKEN"] }
     /^---$/ { n++
               if (n == 2 && !done) { print "model: " m; done=1 }
               print; next }
     n == 1 && /^model:/ { if (!done) { print "model: " m; done=1 }; next }
-    n == 1 && g != "" && /^ *command: .*(monitor|webfetch)-guard\.sh.?$/ {
+    n == 1 && g != "" && /^ *command: "?test .*bash .*(monitor|webfetch|spike)-guard\.sh.*= allow \|\| exit 2.?$/ {
+      match($0, /^ *command: /); print substr($0, 1, RLENGTH) gt; next }
+    n == 1 && g != "" && /^ *command: "?bash .*(monitor|webfetch|spike)-guard\.sh \|\| exit 2.?$/ {
+      match($0, /^ *command: /); print substr($0, 1, RLENGTH) gc; next }
+    n == 1 && g != "" && /^ *command: .*(monitor|webfetch|spike)-guard\.sh.?$/ {
       match($0, /^ *command: /); print substr($0, 1, RLENGTH) g; next }
     { print }
   ' "$src" > "$tmp"
@@ -2421,8 +2451,18 @@ install_codex_agent() {
 # $4 (optional): readonly, for ops-researcher: edit, bash, task, todowrite, skill,
 # lsp and external_directory denied; read, glob, grep, list, webfetch, websearch
 # allowed (permission keys checked against https://opencode.ai/docs/agents/, 2026-11).
+# $4 = spike, for ops-spike: edit asks (every write prompts, with its path: an
+# `edit: allow` would cover the project checkout and leave only the spike
+# worktree, outside the project, to external_directory), task denied, bash
+# denied except "<plan.sh> spike exec*" for each plan.sh path in $5... The "*"
+# deny comes first: the current (V2) docs at https://opencode.ai/docs/permissions/
+# (2026-11) say the last matching rule wins; this V1 `permission:` form, used by
+# every agent here, is deprecated there and its order rule is not restated.
+# Edit patterns are not used, as their V1 matching is not documented. Web tools
+# are denied, and the spike worktree (outside the project) also asks.
 install_opencode_agent() {
-  local src=$1 dest=$2 model=${3:-inherit} ro=${4:-} tmp desc
+  local src=$1 dest=$2 model=${3:-inherit} ro=${4:-} tmp desc pp pq
+  shift 4 2>/dev/null || shift $#
   desc=$(agent_frontmatter_desc "$src")
   [ -n "$desc" ] || desc="OpenSpec subagent"
   tmp=$(mktemp 2>/dev/null || mktemp -t tmuxopsx) || die "could not create a temp file"
@@ -2447,6 +2487,24 @@ install_opencode_agent() {
       printf '  list: allow\n'
       printf '  webfetch: allow\n'
       printf '  websearch: allow\n'
+    elif [ "$ro" = spike ]; then
+      printf '  edit: ask\n'
+      printf '  bash:\n'
+      printf '    "*": deny\n'
+      for pp in "$@"; do
+        pq=${pp//\\/\\\\}; pq=${pq//\"/\\\"}
+        printf '    "%s spike exec*": allow\n' "$pq"
+      done
+      printf '  task: deny\n'
+      printf '  todowrite: deny\n'
+      printf '  skill: deny\n'
+      printf '  webfetch: deny\n'
+      printf '  websearch: deny\n'
+      printf '  external_directory: ask\n'
+      printf '  read: allow\n'
+      printf '  glob: allow\n'
+      printf '  grep: allow\n'
+      printf '  list: allow\n'
     else
       printf '  edit: allow\n'
       printf '  bash: allow\n'
@@ -2757,6 +2815,16 @@ if [ "$UNINSTALL" -eq 1 ]; then
            "$GEMINI_AGENTS_DIR/opsx-researcher.md"; do
     if [ -e "$f" ]; then rm -f "$f" && ok "removed $(tilde "$f") (ops-researcher)"; fi
   done
+  # /opsx-plan: the skill folders and every ops-spike agent file; each repo's
+  # .opsx/plans/, ~/.local/state/tmux-opsx/spikes/ and the plan pages in ~/.local/state/tmux-opsx/plans/ are kept.
+  while IFS= read -r qroot; do
+    if [ -e "$qroot/opsx-plan" ]; then rm -rf "${qroot:?}/opsx-plan" && ok "removed $(tilde "$qroot/opsx-plan")"; fi
+  done < <(questions_skill_roots)
+  for f in "$PREFIX/agents/opsx-spike.md" "$CURSOR_AGENTS_DIR/opsx-spike.md" \
+           "$CODEX_AGENTS_DIR/ops-spike.toml" "$OPENCODE_AGENTS_DIR/ops-spike.md" \
+           "$GEMINI_AGENTS_DIR/opsx-spike.md"; do
+    if [ -e "$f" ]; then rm -f "$f" && ok "removed $(tilde "$f") (ops-spike)"; fi
+  done
   rm -rf "$PREFIX/skills/opsx-init" && ok "removed skills/opsx-init (Claude Code)"
   rm -rf "$CURSOR_INIT_SKILLS_DIR" && ok "removed ~/.cursor/skills/opsx-init (Cursor CLI)"
   rm -rf "$AGENTS_INIT_SKILLS_DIR" && ok "removed ~/.agents/skills/opsx-init (Agent Skills)"
@@ -3053,6 +3121,24 @@ if [ "$SKIP_QUESTIONS" -eq 0 ]; then
   install_gemini_readonly_agent "$SRC/agents/opsx-researcher.md" "$GEMINI_AGENTS_DIR/opsx-researcher.md"
   ok "ops-researcher -> $GEMINI_AGENTS_DIR/opsx-researcher.md (Gemini CLI, read and web tools)"
 fi
+# ops-spike (/opsx-plan): Claude Code with the spike-guard.sh hook, Cursor CLI
+# without a hook, OpenCode with bash limited to plan.sh spike exec; none for
+# Codex and Gemini, where the parent runs each spike itself.
+if [ "$SKIP_PLAN" -eq 0 ]; then
+  [ -f "$SRC/agents/opsx-spike.md" ] || die "missing $SRC/agents/opsx-spike.md — run this script from the repo checkout"
+  m=$(agent_model_for claude spike)
+  install_claude_agent "$SRC/agents/opsx-spike.md" "$PREFIX/agents/opsx-spike.md" "$m" \
+    "$PREFIX/skills/opsx-plan/spike-guard.sh"
+  ok "ops-spike -> $PREFIX/agents/opsx-spike.md (Claude Code, model: $m, guard: spike-guard.sh)"
+  m=$(agent_model_for agent spike)
+  install_cursor_agent "$SRC/agents/opsx-spike.md" "$CURSOR_AGENTS_DIR/opsx-spike.md" "$m"
+  ok "ops-spike -> $CURSOR_AGENTS_DIR/opsx-spike.md (Cursor CLI, model: $m, no hook)"
+  m=$(agent_model_for opencode spike)
+  plan_paths=()
+  while IFS= read -r qroot; do plan_paths+=("$qroot/opsx-plan/plan.sh"); done < <(questions_skill_roots)
+  install_opencode_agent "$SRC/agents/opsx-spike.md" "$OPENCODE_AGENTS_DIR/ops-spike.md" "$m" spike "${plan_paths[@]}"
+  ok "ops-spike -> $OPENCODE_AGENTS_DIR/ops-spike.md (OpenCode, model: $m, bash: plan.sh spike exec only)"
+fi
 note "agent models: agents/models.conf, overridden by ${XDG_CONFIG_HOME:-~/.config}/tmux-opsx/models.conf (re-run install after editing)"
 note "applier implements in opsx/<change>; eval/reviewer/security/qa verify after apply (eval owns evals/)"
 info ""
@@ -3265,6 +3351,36 @@ else
     install_questions_skills "$qroot" "$(tilde "$qroot")"
   done < <(questions_skill_roots)
   note "research runs through the read-only ops-researcher (Codex/Gemini: in the parent); runs go to <repo>/.opsx/questions/ (git-ignored); nothing else is written until you say so"
+fi
+info ""
+
+# ---------- 8g. /opsx-plan skill ----------
+if [ "$SKIP_PLAN" -eq 1 ]; then
+  step "Skipping /opsx-plan and ops-spike (--skip-plan)"
+else
+  step "Installing the /opsx-plan skill"
+  for f in $PLAN_SKILL_FILES; do
+    [ -f "$SRC/skills/opsx-plan/$f" ] || die "missing $SRC/skills/opsx-plan/$f — run this script from the repo checkout"
+  done
+  # The plan page uses /explain's design from one source: the
+  # explain-page-template block of skills/explain/SKILL.md, copied into every
+  # opsx-plan folder as page-template.md (with or without --skip-explain).
+  PLAN_TPL=$(mktemp) || die "cannot create a temp file"
+  awk '/<!-- explain-page-template -->/ { a = 1; print; next } a && !i && /^```html$/ { i = 1; print; next } i { print; if (/^```$/) exit }' \
+    "$SRC/skills/explain/SKILL.md" > "$PLAN_TPL" 2>/dev/null || true
+  if ! grep -q '^<style>' "$PLAN_TPL" || ! grep -q 'location.reload' "$PLAN_TPL" || [ "$(tail -n1 "$PLAN_TPL")" != '```' ]; then
+    rm -f "$PLAN_TPL"; die "no explain-page-template block in $SRC/skills/explain/SKILL.md — run this script from the repo checkout"
+  fi
+  while IFS= read -r qroot; do
+    for f in $PLAN_SKILL_FILES; do install_file "$SRC/skills/opsx-plan/$f" "$qroot/opsx-plan/$f"; done
+    install_file "$PLAN_TPL" "$qroot/opsx-plan/page-template.md"
+    chmod 644 "$qroot/opsx-plan/page-template.md" 2>/dev/null || true
+    chmod +x "$qroot/opsx-plan/plan.sh" "$qroot/opsx-plan/spike-guard.sh" "$qroot/opsx-plan/spike-sandbox.py" || die "cannot chmod +x $qroot/opsx-plan/plan.sh"
+    ok "/opsx-plan -> $(tilde "$qroot/opsx-plan") ($(tilde "$qroot"))"
+  done < <(questions_skill_roots)
+  rm -f "$PLAN_TPL"
+  [ "$SKIP_QUESTIONS" -eq 0 ] || warn "/opsx-plan uses questions.sh and ops-researcher, which --skip-questions left out"
+  note "plans go to <repo>/.opsx/plans/ (git-ignored), plan pages to ~/.local/state/tmux-opsx/plans/ (published through /expose when configured); spikes run in ~/.local/state/tmux-opsx/spikes/ after your approval"
 fi
 info ""
 
@@ -3631,6 +3747,27 @@ if [ "$SKIP_QUESTIONS" -eq 0 ]; then
            "$GEMINI_AGENTS_DIR/opsx-researcher.md"; do
     if [ -f "$f" ]; then ok "$(tilde "$f")"; else warn "missing: $f"; FAIL=1; fi
   done
+fi
+if [ "$SKIP_PLAN" -eq 0 ]; then
+  while IFS= read -r qroot; do
+    for f in $PLAN_SKILL_FILES page-template.md; do
+      if [ -f "$qroot/opsx-plan/$f" ]; then ok "$(tilde "$qroot/opsx-plan/$f")"; else warn "missing: $qroot/opsx-plan/$f"; FAIL=1; fi
+    done
+    if [ ! -x "$qroot/opsx-plan/plan.sh" ] || [ ! -x "$qroot/opsx-plan/spike-guard.sh" ]; then
+      warn "not executable: $qroot/opsx-plan/{plan.sh,spike-guard.sh}"; FAIL=1
+    fi
+  done < <(questions_skill_roots)
+  if bash -n "$PREFIX/skills/opsx-plan/plan.sh" 2>/dev/null && bash -n "$PREFIX/skills/opsx-plan/spike-guard.sh" 2>/dev/null; then
+    ok "plan.sh and spike-guard.sh parse"
+  else
+    warn "plan.sh or spike-guard.sh failed to parse"; FAIL=1
+  fi
+  for f in "$PREFIX/agents/opsx-spike.md" "$CURSOR_AGENTS_DIR/opsx-spike.md" "$OPENCODE_AGENTS_DIR/ops-spike.md"; do
+    if [ -f "$f" ]; then ok "$(tilde "$f")"; else warn "missing: $f"; FAIL=1; fi
+  done
+  if [ -f "$PREFIX/agents/opsx-spike.md" ] && ! grep -qF "spike-guard.sh" "$PREFIX/agents/opsx-spike.md"; then
+    warn "$PREFIX/agents/opsx-spike.md has no spike-guard.sh hook"; FAIL=1
+  fi
 fi
 if [ "$SKIP_INIT" -eq 0 ]; then
   for d in "$PREFIX/skills/opsx-init" "$CURSOR_INIT_SKILLS_DIR" "$AGENTS_INIT_SKILLS_DIR" \

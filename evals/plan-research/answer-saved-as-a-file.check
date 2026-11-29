@@ -1,0 +1,12 @@
+#!/usr/bin/env bash
+# scenario: plan-research / Answer saved as a file
+# level: L1
+# requirement: User answers are citable
+set -u
+. "$EVAL_ROOT/evals/_lib/plan.sh"
+mk_repo; pn med-43 --source text:x >/dev/null || fail "new"
+printf 'Use Postgres.' | P answer med-43 Q3 >/dev/null || fail "answer exit $?"
+f="$R/.opsx/plans/med-43/answers/Q3.md"; [ -f "$f" ] || fail "answer file missing"
+grep -q 'Use Postgres.' "$f" || fail "content missing"
+"$QSH" cite --repo "$R" -- '.opsx/plans/med-43/answers/Q3.md' 1 'Use Postgres.'; rc=$?; [ $rc -eq 0 ] || fail "cite exit $rc"
+echo OK

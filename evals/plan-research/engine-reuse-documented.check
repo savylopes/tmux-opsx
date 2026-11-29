@@ -1,0 +1,12 @@
+#!/usr/bin/env bash
+# scenario: plan-research / Engine reuse documented
+# level: L1
+# requirement: Research reuses the question engine
+set -u
+. "$EVAL_ROOT/evals/_lib/plan.sh"
+need_skill
+need_grep "$SKILL" 'run new settle' "settle runs"
+need_grep "$SKILL" 'run new challenge' "challenge runs"
+need_grep "$SKILL" 'reference\.md' "reference.md pointer"
+need_grep "$SKILL" 'validat' "validation"
+echo OK

@@ -1,0 +1,16 @@
+#!/usr/bin/env bash
+# scenario: plan-research / Changed spike meta refused
+# level: L1
+# requirement: Spike meta checked on read
+set -u
+. "$EVAL_ROOT/evals/_lib/plan.sh"
+mk_repo; pn p --source text:x >/dev/null || fail "new"
+wt=$(P spike new p S1 | tail -1); [ -d "$wt" ] || fail "no worktree"
+M="$R/.opsx/plans/p/spikes/S1"
+need() { grep -q "^$1" "$M/exec.log" || { echo "host lacks: $1"; cat "$M/exec.log"; exit 77; }; }
+sed -i 's/^timeout=.*/timeout=601/' "$M/spike.meta"
+P spike exec p S1 -- touch "$wt/ran" >"$EVAL_TMP/out" 2>&1; rc=$?; cat "$EVAL_TMP/out"
+[ $rc -eq 2 ] || fail "expected exit 2, got $rc"
+grep -qi 'timeout' "$EVAL_TMP/out" || fail "message does not name the timeout"
+[ ! -e "$wt/ran" ] || fail "command ran"
+echo OK

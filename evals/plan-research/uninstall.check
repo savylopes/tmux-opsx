@@ -1,0 +1,15 @@
+#!/usr/bin/env bash
+# scenario: plan-research / Uninstall
+# level: L2
+# requirement: Plan uninstall
+set -u
+. "$EVAL_ROOT/evals/_lib/plan.sh"
+. "$EVAL_ROOT/evals/_lib/install.sh"
+run_install >"$EVAL_TMP/inst.log" 2>&1 || fail "install exit $?"
+[ -d "$HOME/.claude/skills/opsx-plan" ] || fail "not installed first"
+mkdir -p "$XDG_STATE_HOME/tmux-opsx/plans/proj/p" "$XDG_STATE_HOME/tmux-opsx/spikes"; echo keep > "$XDG_STATE_HOME/tmux-opsx/plans/proj/p/index.html"
+run_install --uninstall >"$EVAL_TMP/un.log" 2>&1 || { tail -20 "$EVAL_TMP/un.log"; fail "uninstall exit $?"; }
+f=$(find "$HOME" \( -name 'opsx-plan' -o -name 'opsx-spike.*' -o -name 'ops-spike.*' \) 2>/dev/null); [ -z "$f" ] || fail "left behind: $f"
+[ -f "$XDG_STATE_HOME/tmux-opsx/plans/proj/p/index.html" ] || fail "the plan pages directory was removed"
+[ -d "$XDG_STATE_HOME/tmux-opsx/spikes" ] || fail "the spikes state directory was removed"
+echo OK

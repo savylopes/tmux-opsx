@@ -1,0 +1,12 @@
+#!/usr/bin/env bash
+# scenario: plan-research / Stop conditions documented
+# level: L1
+# requirement: Derived rounds stop
+set -u
+. "$EVAL_ROOT/evals/_lib/plan.sh"
+need_skill
+c=$(awk '/^### 5\. /{p=1;next} /^### 6\. /{p=0} p' "$SKILL"); [ -n "$c" ] || fail "no derived rounds step"
+printf '%s\n' "$c" | grep -Eiq 'no surviving|adds no|no new' || fail "stop: round adds no surviving item"
+printf '%s\n' "$c" | grep -Eiq -- '--rounds' || fail "stop: --rounds"
+printf '%s\n' "$c" | grep -Eiq 'fit|budget' || fail "stop: does not fit budget"
+echo OK

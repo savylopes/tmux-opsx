@@ -1,0 +1,19 @@
+#!/usr/bin/env bash
+# scenario: plan-research / Here works without tmux
+# level: L1
+# requirement: Plan runs here on request
+set -u
+. "$EVAL_ROOT/evals/_lib/plan.sh"
+mk_repo
+mkdir -p "$EVAL_TMP/stub"; : > "$EVAL_TMP/tmux.log"
+printf '#!/bin/sh\necho "$@" >> "%s"\nexit 1\n' "$EVAL_TMP/tmux.log" > "$EVAL_TMP/stub/tmux"; chmod +x "$EVAL_TMP/stub/tmux"
+export PATH="$EVAL_TMP/stub:$PATH" OPSX_EXPOSE_SH=/nonexistent/expose.sh
+unset TMUX TMUX_PANE
+step() { local what=$1; shift; "$@" >"$EVAL_TMP/o" 2>&1; local rc=$?; [ $rc -eq 0 ] || { cat "$EVAL_TMP/o"; fail "$what exit $rc"; }; }
+step new "$PSH" new p --source text:x
+printf 'Goal text' > "$EVAL_TMP/in1"; printf 'a summary' > "$EVAL_TMP/in2"
+step "criterion add" "$PSH" criterion add p G1 user < "$EVAL_TMP/in1"
+step note "$PSH" note p summary < "$EVAL_TMP/in2"
+step page "$PSH" page p
+[ ! -s "$EVAL_TMP/tmux.log" ] || fail "tmux was called: $(cat "$EVAL_TMP/tmux.log")"
+echo OK
