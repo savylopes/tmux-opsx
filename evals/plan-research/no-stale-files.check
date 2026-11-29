@@ -1,0 +1,18 @@
+#!/usr/bin/env bash
+# scenario: plan-research / No stale files
+# level: L1
+# requirement: Plan page rebuilt clean
+set -u
+. "$EVAL_ROOT/evals/_lib/plan.sh"; . "$EVAL_ROOT/evals/_lib/planpage.sh"
+mk_repo; pn p --source text:x >/dev/null || fail "new p"; pn q --source text:y >/dev/null || fail "new q"
+printf 'Goal' | P criterion add p G1 user >/dev/null; printf 'Goal' | P criterion add q G1 user >/dev/null
+P page p >/dev/null 2>&1 || fail "page p"; P page q >/dev/null 2>&1 || fail "page q"
+pr=$(PAGES); echo stray > "$pr/p/stray.txt"
+P page p >/dev/null 2>&1 || fail "page p again"
+[ ! -e "$pr/p/stray.txt" ] || fail "stray file survived the re-render"
+[ -z "$(find "$pr" -mindepth 1 -maxdepth 1 -name '.p.*' -o -mindepth 1 -maxdepth 1 -name '.q.*' | head -1)" ] || fail "temporary directory left: $(ls -A "$pr")"
+[ -f "$pr/q/index.html" ] || fail "other plan's folder was removed"
+[ -f "$pr/index.html" ] || fail "no index of plans"
+grep -qE 'href="p/' "$pr/index.html" || fail "index does not list p"
+grep -qE 'href="q/' "$pr/index.html" || fail "index does not list q"
+echo OK

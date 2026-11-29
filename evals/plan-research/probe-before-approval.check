@@ -11,7 +11,7 @@ echo "exit $rc"; printf '%s\n' "$out"
 [ "$(printf '%s\n' "$out" | wc -l)" = 5 ] || fail "expected five lines"
 printf '%s\n' "$out" | sed -n 1p | grep -Eiq 'network' || fail "line 1 does not name the network"
 printf '%s\n' "$out" | sed -n 2p | grep -q '^filesystem:' || fail "line 2 is not filesystem:"
-printf '%s\n' "$out" | sed -n 3p | grep -q '^unix sockets:' || fail "line 3 is not unix sockets:"
+printf '%s\n' "$out" | sed -n 3p | grep -q '^sockets:' || fail "line 3 is not sockets:"
 printf '%s\n' "$out" | sed -n 4p | grep -q '^processes:' || fail "line 4 is not processes:"
 printf '%s\n' "$out" | sed -n 5p | grep -Eq '^isolation: (full|partial \(.+\))$' || fail "line 5 is not isolation: full|partial (...)"
 echo OK

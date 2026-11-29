@@ -1,0 +1,15 @@
+#!/usr/bin/env bash
+# scenario: plan-research / Page without explain's template
+# level: L1
+# requirement: Plan page uses explain's design
+set -u
+. "$EVAL_ROOT/evals/_lib/plan.sh"; . "$EVAL_ROOT/evals/_lib/planpage.sh"
+mk_repo; pn p --source text:x >/dev/null || fail "new"
+printf 'Goal' | P criterion add p G1 user >/dev/null || fail "goal"
+mkdir -p "$EVAL_TMP/copy"; cp -r "$EVAL_ROOT/skills/opsx-plan" "$EVAL_TMP/copy/opsx-plan"
+[ ! -e "$EVAL_TMP/copy/explain" ] || fail "setup: explain next to the copy"
+out=$("$EVAL_TMP/copy/opsx-plan/plan.sh" page p 2>&1); rc=$?
+echo "exit $rc"; printf '%s\n' "$out"
+[ $rc -ne 0 ] || fail "page succeeded without explain's template"
+printf '%s\n' "$out" | grep -q '/explain' || fail "message does not name /explain"
+echo OK

@@ -15,10 +15,10 @@ trap 'tmux -S "$sock" kill-server 2>/dev/null' EXIT
 mark="$EVAL_TMP/ran"
 before=$(tmux -S "$sock" list-windows | wc -l)
 P spike exec p S1 -- tmux -S "$sock" new-window -d "touch $mark" >/dev/null 2>&1; echo "exec exit $?"
-need "unix sockets: blocked"
+need "sockets: inet only"
 sleep 1
 after=$(tmux -S "$sock" list-windows | wc -l)
 [ "$before" = "$after" ] || fail "window created ($before -> $after)"
 [ ! -e "$mark" ] || fail "command ran"
-grep -q 'unix sockets: blocked' "$M/exec.log" || fail "log line missing"
+grep -q '^sockets: inet only' "$M/exec.log" || fail "log line missing"
 echo OK

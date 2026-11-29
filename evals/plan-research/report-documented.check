@@ -6,7 +6,7 @@ set -u
 . "$EVAL_ROOT/evals/_lib/plan.sh"
 need_skill
 c=$(awk '/^### 9\. /{p=1;next} /^## /{p=0} p' "$SKILL"); [ -n "$c" ] || fail "no report step"
-for w in 'plan path|plan file' 'budget' 'spike' 'conformance' 'not.covered' -- '--continue' 'propose'; do
+for w in 'plan path|plan file' 'budget' 'spike' 'conformance' 'not.covered' -- '--continue' 'propose' 'plan page|page URL|URL'; do
   [ "$w" = -- ] && continue
   printf '%s\n' "$c" | grep -Eiq -- "$w" || fail "report step lacks '$w'"
 done

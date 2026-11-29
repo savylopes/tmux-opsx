@@ -1,0 +1,11 @@
+#!/usr/bin/env bash
+# scenario: plan-research / Page regeneration documented
+# level: L1
+# requirement: Plan page regenerated
+set -u
+. "$EVAL_ROOT/evals/_lib/plan.sh"
+need_skill
+need_grep "$SKILL" 'plan\.sh page' "plan.sh page"
+grep -Eiq 'page.*after checkpoint 1.*after checkpoint 2.*at the end' "$SKILL" || fail "no line runs the page command after checkpoint 1, after checkpoint 2 and at the end"
+need_grep "$SKILL" 'notes?[^.]*(never|not|no)[^.]*secret|(never|not|no)[^.]*secrets?[^.]*note' "notes never hold secrets"
+echo OK

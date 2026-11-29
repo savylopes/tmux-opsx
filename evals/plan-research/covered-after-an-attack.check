@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # scenario: plan-research / Covered after an attack
 # level: L1
-# requirement: Conformance attacks downgrade criteria
+# requirement: Attacks apply to earlier cover records
 set -u
 . "$EVAL_ROOT/evals/_lib/plan.sh"
 mk_repo; pn p --source text:x >/dev/null || fail "new"

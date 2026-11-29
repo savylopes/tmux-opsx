@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # scenario: plan-research / Out-of-scope criterion passes
 # level: L1
-# requirement: Scope check
+# requirement: Out-of-scope criterion resolved
 set -u
 . "$EVAL_ROOT/evals/_lib/plan.sh"
 mk_repo; pn p --source text:x >/dev/null || fail "new"

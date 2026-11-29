@@ -1,0 +1,17 @@
+#!/usr/bin/env bash
+# scenario: plan-research / No tmux and no here refused
+# level: L1
+# requirement: No tmux without here refused
+set -u
+. "$EVAL_ROOT/evals/_lib/plan.sh"
+mk_repo; pn p --source text:x >/dev/null || fail "new"
+bin="$EVAL_TMP/bin"; mkdir -p "$bin"
+for c in bash sh env git dirname basename mkdir cat sed awk grep egrep date mktemp rm tr cut sort head tail wc python3 realpath readlink id uname chmod stat find ls mv cp printf test sleep tee xargs uniq touch ln; do
+  p=$(command -v "$c" 2>/dev/null) && [ -x "$p" ] && ln -sf "$p" "$bin/$c"
+done
+[ ! -e "$bin/tmux" ] || fail "tmux in the stripped PATH"
+out=$(unset TMUX TMUX_PANE; printf 'brief\n' | PATH="$bin" "$PSH" window p --open 2>&1); rc=$?
+echo "exit $rc"; printf '%s\n' "$out"
+[ $rc -eq 3 ] || fail "expected exit 3, got $rc"
+printf '%s\n' "$out" | grep -q -- '--here' || fail "message does not name --here"
+echo OK

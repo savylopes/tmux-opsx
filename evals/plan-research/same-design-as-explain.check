@@ -1,0 +1,39 @@
+#!/usr/bin/env bash
+# scenario: plan-research / Same design as explain
+# level: L1
+# requirement: Plan page built from explain's elements
+set -u
+. "$EVAL_ROOT/evals/_lib/plan.sh"; . "$EVAL_ROOT/evals/_lib/planpage.sh"
+command -v python3 >/dev/null || { echo "python3 missing"; exit 77; }
+mk_repo; pn p --source text:x >/dev/null || fail "new"
+printf 'Goal' | P criterion add p G1 user >/dev/null || fail "goal"
+P page p >"$EVAL_TMP/out" 2>&1 || { cat "$EVAL_TMP/out"; fail "page failed"; }
+h=$(page_html p)
+# explain's CSP, with the Mermaid URL taken out
+E="$EVAL_ROOT/skills/explain/explain.sh"
+eval "$(grep -E '^(MERMAID_URL|FONT_CSS_HOST|FONT_HOST)=' "$E")"; eval "$(grep -E '^EXPLAIN_CSP=' "$E")"
+export WANT_CSP="${EXPLAIN_CSP//$MERMAID_URL/}"
+python3 -I - "$h" "$EVAL_ROOT/skills/explain/SKILL.md" <<'PYEOF' || exit 1
+import html, os, re, sys
+page = open(sys.argv[1], encoding="utf-8").read()
+skill = open(sys.argv[2], encoding="utf-8").read()
+m = re.search(r'<!-- explain-page-template -->\s*```html\n(.*?)\n```', skill, re.S)
+if not m: print("FAIL: template block not found in explain SKILL.md"); sys.exit(1)
+tpl = m.group(1)
+def one(rx, s): 
+    r = re.search(rx, s, re.S); return r.group(0) if r else None
+ts, ps = one(r'<style>.*?</style>', tpl), one(r'<style>.*?</style>', page)
+if ts is None or ts != ps: print("FAIL: <style> block differs from the template's"); sys.exit(1)
+tl = one(r'<link rel="stylesheet" href="https://fonts[^>]*>', tpl)
+if tl is None or tl not in page: print("FAIL: fonts <link> differs or is missing"); sys.exit(1)
+tsc, psc = re.findall(r'<script>.*?</script>', tpl, re.S), re.findall(r'<script>.*?</script>', page, re.S)
+rel = [s for s in tsc if 'location.reload()' in s]
+if not rel or not psc or rel[-1] != psc[-1]: print("FAIL: trailing location.reload() script differs or is missing"); sys.exit(1)
+c = re.search(r'<meta http-equiv="Content-Security-Policy" content="([^"]*)"', page)
+if not c: print("FAIL: no Content-Security-Policy meta tag"); sys.exit(1)
+got = html.unescape(c.group(1)); want = os.environ["WANT_CSP"]
+norm = lambda x: re.sub(r'\s+', ' ', x).replace(' ;', ';').strip()
+if norm(got) != norm(want): print("FAIL: CSP differs\n got: %s\nwant: %s" % (got, want)); sys.exit(1)
+print("style, fonts link, reload script and CSP match")
+PYEOF
+echo OK

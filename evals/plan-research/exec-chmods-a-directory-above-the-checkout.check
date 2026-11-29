@@ -1,0 +1,23 @@
+#!/usr/bin/env bash
+# scenario: plan-research / Exec chmods a directory above the checkout
+# level: L2
+# requirement: Spike exec exact modes restored
+set -u
+. "$EVAL_ROOT/evals/_lib/plan.sh"
+mkdir -p "$EVAL_TMP/above"; R="$EVAL_TMP/above/repo"; mkdir -p "$R"
+git -C "$R" init -q . ; git -C "$R" config user.email e@e; git -C "$R" config user.name e
+echo hi > "$R/README.md"; git -C "$R" add README.md; git -C "$R" commit -qm init; cd "$R" || exit 1
+A="$EVAL_TMP/above"; old=$(stat -c %a "$A")
+pn p --source text:x >/dev/null || fail "new"
+wt=$(P spike new p S1 | tail -1); [ -d "$wt" ] || fail "no worktree"
+M="$R/.opsx/plans/p/spikes/S1"
+P spike exec p S1 -- "$(command -v chmod)" 000 "$A" >/dev/null 2>"$EVAL_TMP/err"; rc=$?
+now=$(stat -c %a "$A"); chmod "$old" "$A" 2>/dev/null
+cat "$EVAL_TMP/err"; echo "exec exit $rc, mode after: $now (was $old)"
+[ "$now" = "$old" ] || fail "mode not restored: $now, expected $old"
+grep -q '^=== exec 1' "$M/exec.log" || fail "exec not in exec.log"
+[ "$(wc -l < "$M/execs.tsv")" = 1 ] || fail "execs.tsv should have one line"
+w="warning: modes restored after the command: $A"
+grep -qF "$w" "$M/exec.log" || { cat "$M/exec.log"; fail "exec.log lacks '$w'"; }
+grep -qF "$w" "$M/execs.tsv" || { cat "$M/execs.tsv"; fail "execs.tsv lacks '$w'"; }
+echo OK

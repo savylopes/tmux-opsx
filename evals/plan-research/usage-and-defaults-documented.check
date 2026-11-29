@@ -11,4 +11,5 @@ need_grep "$SKILL" -- '--budget[^.]*40|40[^.]*--budget' "--budget default 40"
 need_grep "$SKILL" '--rounds[^.]*2|2[^.]*--rounds' "--rounds default 2"
 need_grep "$SKILL" '--max-spikes[^.]*3|3[^.]*--max-spikes' "--max-spikes default 3"
 need_grep "$SKILL" -- '--continue' "--continue"
+need_grep "$SKILL" -- '--here' "--here"
 echo OK

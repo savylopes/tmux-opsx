@@ -1,0 +1,13 @@
+#!/usr/bin/env bash
+# scenario: plan-research / Window documented
+# level: L1
+# requirement: Plan runs in its own window
+set -u
+. "$EVAL_ROOT/evals/_lib/plan.sh"
+need_skill
+need_grep "$SKILL" 'own (tmux )?window' "own window by default"
+need_grep "$SKILL" 'default' "says by default"
+need_grep "$SKILL" '(plan\.sh|"?\$PL"?) window [^`]*--open' "plan.sh window <plan> --open (plan.sh or its \$PL alias)"
+need_grep "$SKILL" 'fork\.sh open --window --write' "fork.sh open --window --write"
+need_grep "$SKILL" -- '--here --name' "brief names --here --name"
+echo OK

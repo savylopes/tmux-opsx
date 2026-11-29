@@ -1,0 +1,24 @@
+#!/usr/bin/env bash
+# scenario: plan-research / Hostile text escaped
+# level: L1
+# requirement: Plan page escapes plan text
+set -u
+. "$EVAL_ROOT/evals/_lib/plan.sh"; . "$EVAL_ROOT/evals/_lib/planpage.sh"
+mk_repo; pn p --source text:x >/dev/null || fail "new"
+H1='<script>alert(1)</script>'; H2='"><img src=x onerror=alert(2)>'; H3='</textarea>'
+printf 'goal %s' "$H1" | P criterion add p G1 user >/dev/null || fail "goal"
+printf 'crit %s %s %s' "$H1" "$H2" "$H3" | P criterion add p C1 user >/dev/null || fail "C1"
+RUN=$(new_run "$(printf 'Q1\topen\tconversation\tq %s %s %s' "$H1" "$H2" "$H3")") || fail "run new"
+P link p "$RUN" >/dev/null || fail "link"
+printf 'note %s %s %s' "$H1" "$H2" "$H3" | P note p summary >/dev/null || fail "note"
+printf 'note %s %s %s' "$H1" "$H2" "$H3" | P note p "$RUN:Q1" >/dev/null || fail "note q"
+printf 'reason %s %s %s' "$H1" "$H2" "$H3" | P accept p C1 >/dev/null || fail "accept"
+P page p >"$EVAL_TMP/out" 2>&1 || { cat "$EVAL_TMP/out"; fail "page failed"; }
+h=$(page_html p)
+echo "<script count: $(grep -o '<script' "$h" | wc -l)"
+[ "$(grep -o '<script' "$h" | wc -l)" = 1 ] || fail "expected exactly one <script"
+grep -q '<script>alert' "$h" && fail "<script>alert in page"
+grep -qi '<img' "$h" && fail "<img in page"
+grep -qi '<textarea' "$h" && fail "<textarea in page"
+grep -q '&lt;script&gt;' "$h" || fail "text not shown as &lt;script&gt;"
+echo OK

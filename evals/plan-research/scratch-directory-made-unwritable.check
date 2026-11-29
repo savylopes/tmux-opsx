@@ -1,0 +1,17 @@
+#!/usr/bin/env bash
+# scenario: plan-research / Scratch directory made unwritable
+# level: L2
+# requirement: Spike exec scratch removed
+set -u
+. "$EVAL_ROOT/evals/_lib/plan.sh"
+mk_repo; pn p --source text:x >/dev/null || fail "new"
+wt=$(P spike new p S1 | tail -1); [ -d "$wt" ] || fail "no worktree"
+M="$R/.opsx/plans/p/spikes/S1"
+P spike exec p S1 -- sh -c 'echo "$TMPDIR" > t.path; mkdir $TMPDIR/a && echo leak > $TMPDIR/a/f && chmod 555 $TMPDIR/a' >/dev/null 2>&1; rc=$?
+echo "plan.sh exit $rc"
+[ $rc -eq 0 ] || fail "plan.sh exit $rc, expected 0"
+grep -q '^exit: 0' "$M/exec.log" || { cat "$M/exec.log"; fail "exec.log lacks 'exit: 0'"; }
+sp=$(cat "$wt/t.path" 2>/dev/null); echo "scratch dir was: $sp"
+[ -n "$sp" ] || fail "command did not report its TMPDIR"
+[ ! -e "$sp" ] || fail "scratch dir $sp is still there"
+echo OK

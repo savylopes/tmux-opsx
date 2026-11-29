@@ -9,5 +9,6 @@ run_install >"$EVAL_TMP/inst.log" 2>&1 || { tail -20 "$EVAL_TMP/inst.log"; fail 
 [ -x "$HOME/.claude/skills/opsx-plan/plan.sh" ] || fail "claude plan.sh not executable"
 [ -x "$HOME/.claude/skills/opsx-plan/spike-guard.sh" ] || fail "spike-guard.sh not executable"
 [ -f "$HOME/.claude/skills/opsx-plan/SKILL.md" ] || fail "SKILL.md missing"
-for d in .cursor/skills .agents/skills .codex/skills .config/opencode/skills .gemini/skills; do [ -x "$HOME/$d/opsx-plan/plan.sh" ] || fail "missing in $d"; done
+[ -f "$HOME/.claude/skills/opsx-plan/plan-page.py" ] || fail "plan-page.py missing"
+for d in .cursor/skills .agents/skills .codex/skills .config/opencode/skills .gemini/skills; do [ -x "$HOME/$d/opsx-plan/plan.sh" ] || fail "missing in $d"; [ -f "$HOME/$d/opsx-plan/plan-page.py" ] || fail "plan-page.py missing in $d"; done
 echo OK

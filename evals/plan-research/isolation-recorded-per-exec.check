@@ -13,6 +13,7 @@ P spike exec p S1 -- true >/dev/null 2>&1
 cat "$M/execs.tsv"
 [ "$(wc -l < "$M/execs.tsv")" = 2 ] || fail "execs.tsv should have 2 lines"
 grep -Eq 'isolation: (full|partial)' "$M/execs.tsv" || fail "no isolation field in execs.tsv"
+grep -q '^sockets:' "$M/exec.log" || fail "no sockets: line in exec.log"
 grep -Eq '^isolation: (full|partial)' "$M/exec.log" || fail "no isolation line in exec.log"
 P spike done p S1 --verdict confirmed >/dev/null 2>&1 || fail "done"
 cat "$M/result.md" | sed -n 1,20p
