@@ -19,7 +19,7 @@ The listener SHALL poll the delivery of each open decision push. When the delive
 - **THEN** nothing is typed into the pane
 
 ### Requirement: Free-text answers are sanitized
-An answer that matches no recorded option label, ignoring case, SHALL be typed as free text. Before typing, it SHALL be cut to its first line, stripped of control characters and capped at 500 characters. It SHALL be typed only through `opsx-window.sh type`.
+An answer that matches no recorded option label, ignoring case, SHALL be typed as free text. Before typing, it SHALL be cut to its first line, stripped of control characters and capped at 500 characters. It SHALL be typed only through `opsx-window.sh type`. For a PR question, leading blanks and punctuation SHALL be removed first (no `!` shell or `/` slash command); if nothing is left, nothing SHALL be typed.
 
 #### Scenario: Free text to a PR question
 - **WHEN** a live PR nonce gets the answer `use develop but squash first`

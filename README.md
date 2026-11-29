@@ -1171,7 +1171,7 @@ The dispatcher prompts of `/opsx-run`, `/opsx-task` and `/fork` tell the agent t
 **Answers from the phone.** `opsx-notify.sh listen` (the `tmux-opsx-notify-listen` systemd **user** unit; no sudo) polls each open delivery (`GET /v1/agents/<id>/deliveries/<id>`, which does not use OpenBot's request limit) and types a valid answer into the pane that asked:
 
 - an answer equal to an offered option (case ignored): for `pr.sh note` the option's label as one line (through `opsx-window.sh type`); for a Claude question the key that picks option n in Claude Code's menu (`opsx-notify.sh menu-keys <n>`: the digit alone, checked against Claude Code 2.1.332; through `opsx-window.sh keys`);
-- any other answer as **free text**, cut to its first line, without control characters, at most 500 characters: a PR question gets the text and Enter; a Claude question gets `menu-keys <options+1>` (its "Type something." entry, which puts the cursor in the text field), then the text and Enter.
+- any other answer as **free text**, cut to its first line, without control characters, at most 500 characters: a PR question gets the text and Enter, with its leading blanks and punctuation removed so it cannot run as a shell (`!`) or slash (`/`) command in the agent CLI; a Claude question gets `menu-keys <options+1>` (its "Type something." entry, which puts the cursor in the text field), then the text and Enter.
 
 A Claude Code update can change those keys, so look at the pane after a Claude answer. The unit runs while your systemd user manager runs; to keep it after logout, `loginctl enable-linger $USER`. macOS: run `opsx-notify.sh listen` yourself.
 
