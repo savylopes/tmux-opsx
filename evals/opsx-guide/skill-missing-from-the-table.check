@@ -1,0 +1,14 @@
+#!/usr/bin/env bash
+# scenario: opsx-guide / Skill missing from the table
+# level: L1
+# requirement: Which tool for which ask
+set -u
+. "$EVAL_ROOT/evals/_lib/guide.sh"; scratch_repo
+mkdir -p "$COPY/skills/new-thing"
+printf -- '---\nname: new-thing\ndescription: A brand new thing for the eval\n---\n# New thing\n' > "$COPY/skills/new-thing/SKILL.md"
+bash "$COPY/skills/opsx-guide/gen-reference.sh" --root "$COPY" >/dev/null || { echo "FAIL: regenerate failed"; exit 1; }
+out=$(bash "$COPY/tests/test-guide.sh" --check "$COPY" 2>&1); rc=$?; echo "rc=$rc"; echo "$out" | head -10
+[ "$rc" -ne 0 ] || { echo "FAIL: passed although SKILL.md has no row for new-thing"; exit 1; }
+echo "$out" | grep -q 'new-thing' || { echo "FAIL: does not name new-thing"; exit 1; }
+echo "$out" | grep -qi 'row\|table' || { echo "FAIL: does not say the table lacks a row"; exit 1; }
+echo OK

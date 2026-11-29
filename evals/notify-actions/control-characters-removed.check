@@ -1,0 +1,18 @@
+#!/usr/bin/env bash
+# scenario: notify-actions / Control characters removed
+# level: L2
+# requirement: Free-text answers are sanitized
+set -u
+. "$EVAL_ROOT/evals/_lib/openbot.sh"
+ob_setup
+read -r w p < <(typed_win pr-42 line)
+ask_pr "$p" "main or develop?" --option main --option develop
+listener_up
+jq -n --arg a "ANSWER $N: use$(printf '\033')[31m develop$(printf '\001')$(printf '\177')" '{status:"completed",answer:$a}' > "$FO/deliveries/$(ob_field 1 delivery)"
+wait_typed pr-42 15 || fail "nothing was typed (the sanitized text should still be typed)"
+sleep 2
+od -c "$EVAL_TMP/typed.pr-42" | head -5
+body=$(tr -d '\n' < "$EVAL_TMP/typed.pr-42")
+printf '%s' "$body" | LC_ALL=C grep -q '[[:cntrl:]]' && fail "typed text contains a control character"
+[ -n "$body" ] || fail "empty text typed"
+echo OK

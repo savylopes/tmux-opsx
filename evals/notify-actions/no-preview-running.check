@@ -3,12 +3,12 @@
 # level: L2
 # requirement: Link buttons
 set -u
-. "$EVAL_ROOT/evals/_lib/actions.sh"
-need_json; write_notify_env_reply; start_tmux
+. "$EVAL_ROOT/evals/_lib/openbot.sh"
+ob_setup
 read -r w p < <(new_win fix-x change)
 export OPSX_NOTIFY_FLUSH_AFTER=1
 TMUX_PANE=$p bash "$WINSH" mark fix-x done >/dev/null 2>&1; echo "mark rc=$?"
-wait_calls 1 20 || fail "no push"; sleep 1
-curl_all_headers; actions_tsv
-actions_tsv | awk -F'\t' '$2=="Open preview"{f=1} END{exit f}' || fail "an Open preview action is present with no preview running"
+ob_wait_msgs 1 20 || fail "no push"
+ob_text 1
+ob_text 1 | grep -Eqi 'https?://' && fail "the message contains a URL although no preview runs"
 echo OK

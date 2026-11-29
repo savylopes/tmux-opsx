@@ -1,0 +1,11 @@
+#!/usr/bin/env bash
+# scenario: mobile-notify / Already installed
+# level: L2
+# requirement: OpenBot server installed by install.sh
+set -u
+. "$EVAL_ROOT/evals/_lib/openbot.sh"
+act_as_root; fake_openbot_cmd
+run_inst --with-openbot
+[ "$IRC" -eq 0 ] || fail "install exit $IRC"
+[ ! -s "$INST_LOG" ] || fail "the installer ran although openbot is on PATH"
+echo OK

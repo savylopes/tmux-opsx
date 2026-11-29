@@ -1,0 +1,21 @@
+#!/usr/bin/env bash
+# scenario: mobile-notify / Provider at its limit
+# level: L2
+# requirement: Undelivered pushes are visible
+set -u
+. "$EVAL_ROOT/evals/_lib/openbot.sh"
+ob_setup
+echo queued > "$FO/new_status"
+read -r w p < <(new_win fix-x change)
+export OPSX_NOTIFY_FLUSH_AFTER=1
+TMUX_PANE=$p bash "$WINSH" mark fix-x done >/dev/null 2>&1
+ob_wait_msgs 1 20 || fail "no push was sent"; sleep 2
+echo "status now (fresh):"; fresh=$(bash "$NOTIFY_SH" status 2>&1); echo "$fresh"
+echo "$fresh" | grep -qi 'not started' && fail "listed as not started right after sending"
+# Age the push by 11 minutes: the record of the open delivery keeps its send time as sent=<epoch>.
+dd="$XDG_STATE_HOME/tmux-opsx/notify/deliveries"; ls -l "$dd"
+for f in "$dd"/*; do [ -f "$f" ] && grep -q '^sent=' "$f" && sed -i "s/^sent=.*/sent=$(( $(date +%s) - 660 ))/" "$f"; done
+later=$(bash "$NOTIFY_SH" status 2>&1); echo "status 11 minutes later:"; echo "$later"
+echo "$later" | grep -q 'fix-x' || { fail "status does not list fix-x as not started after 11 minutes"; }
+echo "$later" | grep -qi 'not started' || fail "status does not say not started"
+echo OK

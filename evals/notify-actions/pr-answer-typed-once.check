@@ -3,16 +3,18 @@
 # level: L2
 # requirement: Listener delivers a valid reply once
 set -u
-. "$EVAL_ROOT/evals/_lib/actions.sh"
-need_json; write_notify_env_reply; start_tmux
+. "$EVAL_ROOT/evals/_lib/openbot.sh"
+ob_setup
 read -r w p < <(typed_win pr-42 line)
-pr_setup 42
-pr_note "$p" 42 "main or develop?" --option main --option develop >/dev/null
-wait_calls 1 10 || fail "no push"; sleep 1; n=$(last_nonce); reset_curl
-[ -n "$n" ] || fail "no nonce in the push"
-stream_live 1 "$n:2" "$n:2"
-start_listener 6; sleep 3.5; stop_listener
-[ -d "$SUB_DIR/c1" ] || fail "listener never subscribed"
-printf 'typed bytes: '; od -c "$EVAL_TMP/typed.pr-42" | head -3
-[ "$(cat "$EVAL_TMP/typed.pr-42")" = "develop" ] && [ "$(wc -l < "$EVAL_TMP/typed.pr-42")" -eq 1 ] || fail "expected exactly one line 'develop'"
+ask_pr "$p" "main or develop?" --option main --option develop
+listener_up
+d=$(ob_field 1 delivery)
+ob_complete 1 "ANSWER $N: develop"
+wait_typed pr-42 15 || fail "nothing was typed"
+sleep 1
+# the same answer arrives a second time
+ob_complete 1 "ANSWER $N: develop"
+sleep 4
+od -c "$EVAL_TMP/typed.pr-42" | head -3
+typed_is pr-42 develop || fail "expected exactly one line 'develop'"
 echo OK

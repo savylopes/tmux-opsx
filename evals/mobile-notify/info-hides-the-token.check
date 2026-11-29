@@ -1,0 +1,12 @@
+#!/usr/bin/env bash
+# scenario: mobile-notify / Info hides the token
+# level: L1
+# requirement: OpenBot relay config
+set -u
+. "$EVAL_ROOT/evals/_lib/openbot.sh"
+ob_env; ob_start; trap ob_stop EXIT
+out=$(bash "$EVAL_ROOT/bin/opsx" notify info 2>&1); rc=$?; echo "rc=$rc"; echo "$out"
+echo "$out" | grep -q 'opsx' || fail "relay agent name not printed"
+echo "$out" | grep -qF "$AUTO" || fail "automation directory not printed"
+echo "$out" | grep -qF "$OB_TOKEN" && fail "token printed"
+echo OK

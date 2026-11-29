@@ -3,8 +3,9 @@
 # level: L2
 # requirement: Reply listener unit
 set -u
-. "$EVAL_ROOT/evals/_lib/actions.sh"
-notify_install_ok dev.example.com
+. "$EVAL_ROOT/evals/_lib/openbot.sh"
+fake_openbot_cmd
+run_inst >/dev/null; [ "$IRC" -eq 0 ] || fail "install exit $IRC"
 echo "unit: $LISTEN_UNIT"; [ -f "$LISTEN_UNIT" ] && cat "$LISTEN_UNIT"
 [ -f "$LISTEN_UNIT" ] || fail "unit file not written"
 ex=$(sed -n 's/^ExecStart=//p' "$LISTEN_UNIT"); echo "ExecStart=$ex"

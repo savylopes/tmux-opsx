@@ -1,0 +1,15 @@
+#!/usr/bin/env bash
+# scenario: mobile-notify / Not installed without the flag
+# level: L2
+# requirement: OpenBot install is opt-in
+set -u
+. "$EVAL_ROOT/evals/_lib/openbot.sh"
+no_real_openbot || exit 77
+act_as_root
+run_inst
+[ "$IRC" -eq 0 ] || fail "install exit $IRC"
+[ ! -s "$INST_LOG" ] || fail "the OpenBot installer ran: $(cat "$INST_LOG")"
+[ "$(sudo_calls)" -eq 0 ] || { grep '^sudo ' "$SHIM_LOG"; fail "sudo was called"; }
+echo "$IOUT" | grep -F -- '--with-openbot' | grep -qi 'phone' || fail "output does not say phone notifications need --with-openbot"
+[ "$(echo "$IOUT" | grep -ci 'phone notifications need --with-openbot')" -eq 1 ] || fail "expected exactly one such line"
+echo OK

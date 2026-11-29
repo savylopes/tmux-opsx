@@ -3,13 +3,13 @@
 # level: L2
 # requirement: Answer buttons for a single Claude question
 set -u
-. "$EVAL_ROOT/evals/_lib/actions.sh"
-need_json; write_notify_env_reply; start_tmux
+. "$EVAL_ROOT/evals/_lib/openbot.sh"
+ob_setup
 read -r w p < <(new_win fix-x change)
-in='{"hook_event_name":"PreToolUse","tool_name":"AskUserQuestion","tool_input":{"questions":[{"question":"How do we land this?","multiSelect":false,"options":[{"label":"rebase"},{"label":"merge"}]}]}}'
-out=$(printf '%s' "$in" | TMUX_PANE=$p bash "$NOTIFY_SH" hook claude-pretool 2>&1); rc=$?; echo "rc=$rc out=[$out]"
-[ "$rc" -eq 0 ] || fail "hook exit $rc"
-wait_calls 1 10 || fail "no push"; sleep 1
-actions_tsv
-[ "$(actions_tsv | awk -F'\t' '$1=="http"{printf "%s,",$2}')" = "rebase,merge," ] || fail "expected two http actions labelled rebase and merge"
+ask_claude "$p" "How do we land this?" false rebase merge
+ob_wait_msgs 1 10 || fail "no relay message"
+ob_text 1
+ob_text 1 | grep -qF 'rebase | merge' || fail "message lacks 'rebase | merge'"
+N=$(ob_nonce 1); [ -n "$N" ] || fail "no nonce in the message"
+opts_dump "$w" "$p" | grep -qF "$N" || { opts_dump "$w" "$p"; fail "nonce not recorded for the pane"; }
 echo OK

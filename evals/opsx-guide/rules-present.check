@@ -1,0 +1,16 @@
+#!/usr/bin/env bash
+# scenario: opsx-guide / Rules present
+# level: L1
+# requirement: Guide safety rules
+set -u
+S=$EVAL_ROOT/skills/opsx-guide/SKILL.md
+bad=0
+sec=$(awk 'BEGIN{IGNORECASE=1} /^#+ .*(safety|rules)/ {t=1; print; next} t && /^## / {exit} t {print}' "$S")
+[ -n "$sec" ] || { echo "FAIL: no safety section in SKILL.md"; exit 1; }
+printf '%s\n' "$sec"
+for w in push merge land archive close; do printf '%s' "$sec" | grep -qi "$w" || { echo "safety section lacks: $w"; bad=1; }; done
+printf '%s' "$sec" | grep -qi 'own words\|exact words\|user.s words' || { echo "rule missing: answer only with the user's own words"; bad=1; }
+printf '%s' "$sec" | grep -qi 'explicit' || { echo "rule missing: explicit yes"; bad=1; }
+printf '%s' "$sec" | grep -qi 'guess' || { echo "rule missing: report instead of guessing"; bad=1; }
+[ "$bad" -eq 0 ] || { echo FAIL; exit 1; }
+echo OK

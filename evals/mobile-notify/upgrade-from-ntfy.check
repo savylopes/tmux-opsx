@@ -1,0 +1,25 @@
+#!/usr/bin/env bash
+# scenario: mobile-notify / Upgrade from ntfy
+# level: L2
+# requirement: ntfy removed from earlier installs
+set -u
+. "$EVAL_ROOT/evals/_lib/openbot.sh"
+mkdir -p "$CFG_DIR" "$EVAL_TMP/sysd"; export OPSX_SYSTEMD_DIR="$EVAL_TMP/sysd"
+cat > "$CFG_DIR/caddy.json" <<'J'
+{"admin":{"listen":"unix//tmp/x.sock"},"apps":{"http":{"servers":{"srv0":{"listen":[":443"],"routes":[
+ {"@id":"opsx-ntfy","match":[{"host":["ntfy.dev.example.com"]}],"handle":[{"handler":"reverse_proxy","upstreams":[{"dial":"127.0.0.1:2586"}]}]},
+ {"@id":"opsx-other","match":[{"host":["other.dev.example.com"]}],"handle":[{"handler":"reverse_proxy","upstreams":[{"dial":"127.0.0.1:3000"}]}]}]}}}}}
+J
+echo 'base-url: https://ntfy.dev.example.com' > "$CFG_DIR/ntfy-server.yml"
+printf '[Service]\nExecStart=/x/ntfy serve\n' > "$CFG_DIR/tmux-opsx-ntfy.service"; cp "$CFG_DIR/tmux-opsx-ntfy.service" "$OPSX_SYSTEMD_DIR/"
+printf 'NTFY_URL=https://ntfy.dev.example.com\nNTFY_TOPIC=opsx-abc\nNTFY_TOKEN=tk_x\n' > "$CFG_DIR/notify.env"
+act_as_root
+run_inst
+[ "$IRC" -eq 0 ] || fail "exit $IRC"
+[ ! -e "$CFG_DIR/ntfy-server.yml" ] || fail "ntfy-server.yml remains"
+[ ! -e "$CFG_DIR/tmux-opsx-ntfy.service" ] || fail "tmux-opsx-ntfy.service remains in the config dir"
+if [ -e "$CFG_DIR/notify.env" ] && grep -q NTFY_ "$CFG_DIR/notify.env"; then fail "notify.env still has NTFY_ keys"; fi
+grep -q opsx-ntfy "$CFG_DIR/caddy.json" && fail "opsx-ntfy route remains"
+jq -e '.apps.http.servers.srv0.routes | length == 1 and .[0]["@id"] == "opsx-other"' "$CFG_DIR/caddy.json" >/dev/null || { cat "$CFG_DIR/caddy.json"; fail "other routes changed"; }
+echo "$IOUT" | grep -qF 'systemctl disable --now tmux-opsx-ntfy' || fail "output lacks 'systemctl disable --now tmux-opsx-ntfy'"
+echo OK

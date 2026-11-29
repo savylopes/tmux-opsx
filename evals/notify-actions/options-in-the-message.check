@@ -1,0 +1,15 @@
+#!/usr/bin/env bash
+# scenario: notify-actions / Options in the message
+# level: L2
+# requirement: Decision pushes ask a relay question
+set -u
+. "$EVAL_ROOT/evals/_lib/openbot.sh"
+ob_setup
+read -r w p < <(typed_win pr-42 line)
+ask_pr "$p" "rebase onto main or develop?" --option main --option develop
+t=$(ob_text 1); printf '%s\n' "$t"
+printf '%s' "$t" | grep -qF 'rebase onto main or develop?' || fail "text lacks the question"
+printf '%s' "$t" | grep -qF 'main | develop' || fail "text lacks 'main | develop'"
+printf '%s' "$t" | grep -Eq 'ANSWER [0-9a-f]{32}:' || fail "text lacks 'ANSWER <32 hex>:'"
+opts_dump "$w" "$p" | grep -qF "$N" || { opts_dump "$w" "$p"; fail "the nonce is not recorded on the window"; }
+echo OK

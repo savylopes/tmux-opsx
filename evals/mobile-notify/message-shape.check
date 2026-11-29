@@ -1,0 +1,20 @@
+#!/usr/bin/env bash
+# scenario: mobile-notify / Message shape
+# level: L2
+# requirement: Each push is one relay message
+set -u
+. "$EVAL_ROOT/evals/_lib/openbot.sh"
+ob_setup
+read -r w p < <(new_win fix-x change)
+export OPSX_NOTIFY_FLUSH_AFTER=1
+TMUX_PANE=$p bash "$WINSH" mark fix-x done >/dev/null 2>&1; echo "mark rc=$?"
+ob_wait_msgs 1 20 || fail "no messages request reached the fake API"
+sleep 3
+echo "requests:"; cat "$FO/requests.log"
+n=$(ob_msg_count); echo "messages: $n"; [ "$n" -eq 1 ] || fail "expected exactly one messages request, got $n"
+grep -c '^POST /v1/agents/agent-1/messages' "$FO/requests.log" | grep -qx 1 || fail "expected one POST /v1/agents/<id>/messages"
+t=$(ob_text 1); printf '%s\n' "$t"
+printf '%s' "$t" | grep -qF -- '--- opsx event ---' || fail "text lacks the '--- opsx event ---' marker"
+printf '%s' "$t" | grep -qF 'fix-x' || fail "text lacks fix-x"
+case $(ob_field 1 clientMessageId) in opsx-*) ;; *) fail "clientMessageId is $(ob_field 1 clientMessageId), not opsx-*";; esac
+echo OK

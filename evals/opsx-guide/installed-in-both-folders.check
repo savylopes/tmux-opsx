@@ -1,0 +1,13 @@
+#!/usr/bin/env bash
+# scenario: opsx-guide / Installed in both folders
+# level: L2
+# requirement: Guide skill installed for every agent
+set -u
+. "$EVAL_ROOT/evals/_lib/openbot.sh"
+run_inst >/dev/null; [ "$IRC" -eq 0 ] || fail "install exit $IRC"
+for d in "$HOME/.agents/skills/opsx-guide" "$HOME/.claude/skills/opsx-guide"; do
+  for f in SKILL.md reference.md tools.md; do [ -s "$d/$f" ] || fail "$d/$f missing"; done
+  grep -q '^name: opsx-guide$' "$d/SKILL.md" || fail "$d/SKILL.md has no 'name: opsx-guide' frontmatter"
+  head -1 "$d/SKILL.md" | grep -q '^---$' || fail "no frontmatter in $d/SKILL.md"
+done
+echo OK

@@ -1,0 +1,14 @@
+#!/usr/bin/env bash
+# scenario: mobile-notify / Installed with the pinned script
+# level: L2
+# requirement: OpenBot server installed by install.sh
+set -u
+. "$EVAL_ROOT/evals/_lib/openbot.sh"
+no_real_openbot || exit 77
+act_as_root
+run_inst --with-openbot
+[ "$IRC" -eq 0 ] || fail "install exit $IRC"
+echo "installer log:"; cat "$INST_LOG"
+[ "$(grep -c 'installer-ran' "$INST_LOG")" -eq 1 ] || fail "installer should have run exactly once"
+grep -q -- "--user $(id -un)\$" "$INST_LOG" || fail "installer not run with --user $(id -un)"
+echo OK

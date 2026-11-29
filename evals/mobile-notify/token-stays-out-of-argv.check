@@ -1,0 +1,15 @@
+#!/usr/bin/env bash
+# scenario: mobile-notify / Token stays out of argv
+# level: L2
+# requirement: OpenBot relay config
+set -u
+. "$EVAL_ROOT/evals/_lib/openbot.sh"
+ob_setup
+out=$(bash "$NOTIFY_SH" finished "t" "body" 2>&1); echo "rc=$? out=[$out]"
+ob_wait_msgs 1 10 || fail "no message was sent"
+echo "curl log:"; grep '^curl ' "$SHIM_LOG"
+[ -n "$OB_TOKEN" ] || fail "setup: no token"
+grep -qF "$OB_TOKEN" "$SHIM_LOG" && fail "the token appears in curl's arguments"
+echo "$out" | grep -qF "$OB_TOKEN" && fail "the token was printed"
+grep '^curl ' "$SHIM_LOG" | grep -qF -- "-H @$AUTO/headers" || fail "curl lacks -H @$AUTO/headers"
+echo OK

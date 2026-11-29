@@ -1,0 +1,22 @@
+#!/usr/bin/env bash
+# scenario: opsx-guide / Every skill, script, subcommand and agent listed
+# level: L1
+# requirement: Reference generated from the project
+set -u
+R=$EVAL_ROOT; G=$R/skills/opsx-guide/gen-reference.sh
+out=$EVAL_TMP/ref.md
+bash "$G" --stdout > "$out" 2>"$EVAL_TMP/err" || { cat "$EVAL_TMP/err"; echo "FAIL: gen-reference.sh failed"; exit 1; }
+[ -s "$out" ] || { echo "FAIL: empty output"; exit 1; }
+miss=0
+for s in "$R"/skills/*/SKILL.md; do
+  n=$(sed -n 's/^name:[[:space:]]*//p' "$s" | head -1 | tr -d '"'"'"); [ -n "$n" ] || n=$(basename "$(dirname "$s")")
+  grep -qF "$n" "$out" || { echo "skill not listed: $n"; miss=1; }
+done
+while IFS= read -r f; do grep -qF "$(basename "$f")" "$out" || { echo "script not listed: ${f#$R/}"; miss=1; }; done < <(find "$R/skills" -type f \( -name '*.sh' -o -name '*.py' \) | grep -v '/opsx-guide/gen-reference.sh$' | sort)
+grep -qF gen-reference.sh "$out" || echo "(note: gen-reference.sh itself is not in the reference)"
+for c in init dev sessions notify; do grep -qE "(opsx|^|[ \`#])$c([ \`]|$)" "$out" || { echo "subcommand not listed: $c"; miss=1; }; done
+for c in test info status; do grep -qE "notify.*$c|$c" "$out" || { echo "notify subcommand not listed: $c"; miss=1; }; done
+for a in "$R"/agents/*.md; do n=$(sed -n 's/^name:[[:space:]]*//p' "$a" | head -1 | tr -d '"'"'"); [ -n "$n" ] || n=$(basename "$a" .md); grep -qF "$n" "$out" || { echo "agent not listed: $n"; miss=1; }; done
+echo "reference lines: $(wc -l < "$out")"
+[ "$miss" -eq 0 ] || { echo "FAIL: entries missing"; exit 1; }
+echo OK

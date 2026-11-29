@@ -1,0 +1,12 @@
+#!/usr/bin/env bash
+# scenario: mobile-notify / macOS
+# level: L2
+# requirement: OpenBot login and app steps
+set -u
+. "$EVAL_ROOT/evals/_lib/openbot.sh"
+no_real_openbot || exit 77
+act_as_root; act_as_macos
+run_inst --with-openbot
+[ ! -s "$INST_LOG" ] || fail "the installer ran on macOS"
+echo "$IOUT" | grep -qi 'desktop app' || fail "output does not name the OpenBot desktop app download"
+echo OK
