@@ -1685,8 +1685,22 @@ openbot_user() {
   fi
 }
 
+# OPENBOT_AUTOMATION follows an OPENBOT_AUTOMATION_DIR set in openbot.env
+# (quotes and a leading ~/ allowed, like opsx-notify.sh reads it).
+openbot_automation_dir() {
+  local v
+  v=$(env_file_get "$OPENBOT_ENV" OPENBOT_AUTOMATION_DIR 2>/dev/null) || return 0
+  v=${v%$'\r'}
+  if [[ $v =~ ^\"(.*)\"$ ]] || [[ $v =~ ^\'(.*)\'$ ]]; then v=${BASH_REMATCH[1]}; fi
+  # shellcheck disable=SC2088
+  case "$v" in "~/"*) v=$HOME/${v#\~/} ;; esac
+  v=${v%/}
+  [[ $v == /* ]] || return 0
+  OPENBOT_AUTOMATION=$v
+}
+
 # OpenBot is here: the openbot command, or its automation folder.
-openbot_present() { have openbot || [ -d "$OPENBOT_AUTOMATION" ]; }
+openbot_present() { openbot_automation_dir; have openbot || [ -d "$OPENBOT_AUTOMATION" ]; }
 
 # ---------- ntfy cleanup (earlier installs) ----------
 
@@ -1832,6 +1846,7 @@ openbot_app_steps() {
 # Is the relay agent reachable through the automation files?
 openbot_reach_check() {
   local exe=$PREFIX/skills/opsx-run/opsx-notify.sh out
+  openbot_automation_dir
   if [ ! -d "$OPENBOT_AUTOMATION" ]; then
     warn "relay agent: not reachable — no $(tilde "$OPENBOT_AUTOMATION") yet (turn on Local scripts for the opsx agent; OpenBot must run as $(openbot_user))"
     return 0

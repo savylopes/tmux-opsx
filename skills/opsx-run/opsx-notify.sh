@@ -228,12 +228,13 @@ notify_log() {
 
 valid_id() { [[ ${1:-} =~ ^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$ ]]; }
 
-# resolve_agent: AGENT_ID of OPENBOT_AGENT (an agent name, case ignored, or an
-# id) from GET /v1/agents, cached in the state folder until a 404.
+# resolve_agent [fresh]: AGENT_ID of OPENBOT_AGENT (an agent name, case
+# ignored, or an id) from GET /v1/agents, cached in the state folder until a
+# 404. "fresh" skips the cache and asks the API (info and status do).
 resolve_agent() {
   local cache=$STATE_DIR/agent name id n
   AGENT_ID=""
-  if [ -f "$cache" ]; then
+  if [ "${1:-}" != fresh ] && [ -f "$cache" ]; then
     IFS=$'\t' read -r name id < "$cache"
     if [ "${name:-}" = "$OPENBOT_AGENT" ] && valid_id "${id:-}"; then AGENT_ID=$id; return 0; fi
   fi
@@ -244,6 +245,7 @@ resolve_agent() {
   if [ "$n" -gt 1 ]; then API_ERR="two OpenBot agents are named $OPENBOT_AGENT"; return 1; fi
   if ! valid_id "$id"; then
     API_ERR="no OpenBot agent named $OPENBOT_AGENT has Local scripts on"
+    rm -f "$cache" 2>/dev/null
     return 1
   fi
   AGENT_ID=$id
@@ -1158,6 +1160,22 @@ clean_answer() {
   one_line "$s" "$ANSWER_MAX"
 }
 
+# prompt_safe <text>: free text for an agent CLI's prompt line. Every leading
+# blank and punctuation character is removed, so the line starts with a
+# letter, a digit or another non-punctuation character and cannot run as a shell command
+# ("!"), a slash command ("/"), a memory write ("#"), a file mention ("@") or
+# any other first-character trigger of a CLI.
+prompt_safe() {
+  local s=$1
+  while [ -n "$s" ]; do
+    case "${s:0:1}" in
+      [[:space:][:punct:]]) s=${s:1} ;;
+      *) break ;;
+    esac
+  done
+  printf '%s' "$s"
+}
+
 # type_text <pane> <text>: one line + Enter through opsx-window.sh type.
 type_text() {
   local tmp
@@ -1187,13 +1205,13 @@ handle_answer() {
       text=${BASH_REMATCH[2]}; seen=1
     fi
   done <<<"$answer"
+  # The listener closed this question in OpenBot: whatever follows is not the user's.
+  [ -z "$(dget "$f" closed)" ] || return 0
   if [ "$seen" -eq 0 ]; then
     push_notice "" "" "$label" "${label:+$label: }could not read the answer" \
       "The relay agent's reply had no valid ANSWER line for this question. Nothing was typed; answer in the terminal."
     return 0
   fi
-  # The listener closed this question in OpenBot: whatever follows is not the user's.
-  [ -z "$(dget "$f" closed)" ] || return 0
   [ "$text" != "$ELSEWHERE" ] || return 0
   text=$(clean_answer "$text")
   if [ -z "$text" ]; then
@@ -1220,6 +1238,15 @@ handle_answer() {
     push_notice "" "" "$label" "${label:+$label: }answer in the terminal" \
       "A typed answer cannot be entered into this question from the phone. Nothing was typed."
     return 0
+  fi
+  if [ "${kind:-}" = pr ] && [ "$n" -eq 0 ]; then
+    text=$(prompt_safe "$text")
+    if [ -z "$text" ]; then
+      win_unlock
+      push_notice "" "" "$label" "${label:+$label: }could not read the answer" \
+        "The answer had no text after its leading command characters. Nothing was typed; answer in the terminal."
+      return 0
+    fi
   fi
   forget_reply "$win"
   win_unlock
@@ -1411,7 +1438,7 @@ notify_info() {
   printf 'questions:  %s\n' "$OPENBOT_QUESTION_MODE"
   if api_ready; then
     printf 'api:        %s\n' "$API_URL"
-    if resolve_agent; then
+    if resolve_agent fresh; then
       printf 'relay:      %s (id %s, Local scripts on)\n' "$OPENBOT_AGENT" "$AGENT_ID"
     else
       printf 'relay:      not reachable: %s\n' "$API_ERR"
@@ -1429,18 +1456,23 @@ notify_status() {
   if ! load_config; then
     printf 'notify is not configured: %s is missing\n' "$OPENBOT_ENV" >&2; exit 1
   fi
-  if ! api_ready || ! resolve_agent; then
+  if ! api_ready || ! resolve_agent fresh; then
     printf 'OpenBot: not reachable: %s\n' "$API_ERR"; rc=1
+  elif ! api_call GET "/v1/agents/$AGENT_ID/pending" || [ "$API_CODE" != 200 ]; then
+    if [ "$API_CODE" = 000 ]; then
+      printf 'OpenBot: not reachable: the OpenBot local API at %s is not reachable\n' "$API_URL"
+    else
+      printf 'OpenBot: not reachable: GET /v1/agents/%s/pending answered HTTP %s\n' "$AGENT_ID" "$API_CODE"
+    fi
+    rc=1
   else
     printf 'relay agent: %s (id %s)\n' "$OPENBOT_AGENT" "$AGENT_ID"
-    if api_call GET "/v1/agents/$AGENT_ID/pending" && [ "$API_CODE" = 200 ]; then
-      while IFS=$'\t' read -r rid rob qids text; do
-        [ -n "$rid" ] || continue
-        n=$((n + 1))
-        if [ "$rob" = 1 ]; then printf 'waiting for you: a question that only the OpenBot app can answer\n'
-        else printf 'waiting for you: %s\n' "$(one_line "$text" 200)"; fi
-      done < <(pending_prompts "$API_BODY")
-    fi
+    while IFS=$'\t' read -r rid rob qids text; do
+      [ -n "$rid" ] || continue
+      n=$((n + 1))
+      if [ "$rob" = 1 ]; then printf 'waiting for you: a question that only the OpenBot app can answer\n'
+      else printf 'waiting for you: %s\n' "$(one_line "$text" 200)"; fi
+    done < <(pending_prompts "$API_BODY")
     [ "$n" -gt 0 ] || printf 'waiting for you: nothing\n'
   fi
   for f in "$DELIV_DIR"/*; do

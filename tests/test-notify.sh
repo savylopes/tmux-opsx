@@ -206,6 +206,22 @@ out=$(bash "$OPSX" notify status 2>&1); rc=$?
 ok "Provider at its limit: status lists that window's push as not started" '[ $rc -eq 0 ] && printf "%s\n" "$out" | grep -q "^not started: fix-slow" && ! printf "%s\n" "$out" | grep -q "^not started: fix-new"'
 ok "status lists the relay questions waiting for the user" 'printf "%s\n" "$out" | grep -q "^waiting for you: pr-42 rebase onto main or develop?"'
 rm -f "$FAKE_OB/pending.json" "$DDIR"/*
+# A cached relay id is not trusted by info and status: OpenBot down, or the agent gone.
+NAGENT=$NST/agent
+printf 'opsx\tagent-old\n' > "$NAGENT"
+out=$(FAKE_CURL_EXIT=7 bash "$OPSX" notify info 2>&1)
+ok "info with a cached id but OpenBot unreachable: the relay is not reachable" '[[ "$out" == *"relay:      not reachable"* ]] && [[ "$out" != *"agent-old"* ]]'
+out=$(FAKE_CURL_EXIT=7 bash "$OPSX" notify status 2>&1); rc=$?
+ok "status with a cached id but OpenBot unreachable: non-zero, OpenBot not reachable" '[ $rc -ne 0 ] && printf "%s\n" "$out" | grep -q "^OpenBot: not reachable" && ! printf "%s\n" "$out" | grep -q "^waiting for you: nothing"'
+printf 'opsx\tagent-old\n' > "$NAGENT"
+printf '[]' > "$FAKE_OB/agents.json"
+out=$(bash "$OPSX" notify info 2>&1)
+ok "info with a cached id of an agent that is gone: the relay is not reachable" '[[ "$out" == *"relay:      not reachable"*"no OpenBot agent named opsx"* ]]'
+out=$(bash "$OPSX" notify status 2>&1); rc=$?
+ok "status with a cached id of an agent that is gone: non-zero, OpenBot not reachable" '[ $rc -ne 0 ] && printf "%s\n" "$out" | grep -q "^OpenBot: not reachable"'
+rm -f "$FAKE_OB/agents.json" "$NAGENT"
+out=$(bash "$OPSX" notify info 2>&1)
+ok "info resolves the relay agent from the API again" '[[ "$out" == *"relay:      opsx (id agent-opsx"* ]]'
 h=$(bash "$OPSX" notify --help)
 ok "opsx notify --help lists test, info and status" '[[ "$h" == *test* ]] && [[ "$h" == *info* ]] && [[ "$h" == *status* ]] && [[ "$h" != *show-password* ]]'
 ok "opsx help lists notify (OpenBot)" 'bash "$OPSX" help | grep -q "notify .*OpenBot"'
@@ -485,6 +501,19 @@ NPR=$(pr_note --option main --option develop); DPR=$(deliv_of "$NPR")
 deliv_set "$DPR" completed "ANSWER $NPR: use develop but squash first"
 until_gone "$DPR" 10; sleep 0.5
 ok "Free text to a PR question: typed once with Enter" '[ "$(grep -c "^GOT:" "$GOTPR")" -eq 1 ] && grep -qx "GOT:use develop but squash first" "$GOTPR" && [ "$(nmsg)" -eq 1 ]'
+# Free text cannot act as a shell, slash, memory or other first-character command in the agent's prompt line.
+for pre in '!' '/' '#' '@' '$' ' ! /'; do
+  : > "$GOTPR"
+  NPR=$(pr_note --option main --option develop); DPR=$(deliv_of "$NPR")
+  deliv_set "$DPR" completed "ANSWER $NPR: ${pre}touch /tmp/pwned"
+  until_gone "$DPR" 10; sleep 0.5
+  ok "Free text starting with '$pre': typed without the leading command characters" '[ "$(grep -c "^GOT:" "$GOTPR")" -eq 1 ] && grep -qx "GOT:touch /tmp/pwned" "$GOTPR"'
+done
+: > "$GOTPR"; reset_calls
+NPR=$(pr_note --option main --option develop); DPR=$(deliv_of "$NPR")
+deliv_set "$DPR" completed "ANSWER $NPR: !!/"
+until_gone "$DPR" 10; sleep 0.5
+ok "Free text of command characters only: nothing typed, one could-not-read push, the question stays live" '[ ! -s "$GOTPR" ] && [ "$(n_unread)" -eq 1 ] && [ "$(wopt "$W_L" @opsx_notify_reply | cut -d" " -f1)" = "$NPR" ]'
 # Control characters removed (and the first line only, at most 500 characters).
 : > "$GOTPR"
 NPR=$(pr_note); DPR=$(deliv_of "$NPR")
@@ -549,6 +578,16 @@ rm -f "$FAKE_OB/pending.json"
 deliv_set "$DPR" completed "ANSWER $NPR: (answered elsewhere)"
 until_gone "$DPR" 10; sleep 0.5
 ok "Late answer after the close: nothing typed, no already-answered push" '[ ! -s "$GOTPR" ] && [ "$(n_info)" -eq 0 ]'
+# A question the listener closed itself: an off-format echo sends no push.
+printf 'ask=rebase onto main or develop?\n' >> "$ST77"
+: > "$GOTPR"; reset_calls
+NPR=$(pr_note --option main --option develop); DPR=$(deliv_of "$NPR")
+deliv_set "$DPR" running
+printf 'closed=req-78\n' >> "$DDIR/$DPR"
+deliv_set "$DPR" completed "ok, closed"
+until_gone "$DPR" 10; sleep 0.5
+ok "Off-format reply to a question opsx closed: nothing typed, no push" '[ ! -s "$GOTPR" ] && [ "$(n_unread)" -eq 0 ] && [ "$(n_info)" -eq 0 ]'
+grep -v '^ask=' "$ST77" > "$ST77.tmp"; mv "$ST77.tmp" "$ST77"
 
 # Newer question replaces the nonce; expired nonce.
 printf 'ask=a?\n' >> "$ST77"
@@ -739,6 +778,11 @@ ok "Uninstall keeps OpenBot: openbot is never called to uninstall, the output sa
 ok "uninstall removes openbot.env, the hooks and opsx-notify.sh" '[ ! -e "$(CFG)/openbot.env" ] && ! grep -q "opsx-notify" "$IH/.claude/settings.json" && [ ! -e "$IH/.claude/skills/opsx-run/opsx-notify.sh" ]'
 new_home; run_install "$P_OB" -- ; run_install "$P_OB" -- --skip-notify; rc=$?
 ok "--skip-notify rerun removes the listener unit and the hooks" '[ $rc -eq 0 ] && [ ! -e "$(LU)" ] && [ "$(notify_hook_count)" -eq 0 ] && grep -qx "systemctl --user disable --now tmux-opsx-notify-listen" "$SP/privileged.log" && [ ! -e "$IH/.claude/skills/opsx-run/opsx-notify.sh" ]'
+# OPENBOT_AUTOMATION_DIR in openbot.env: OpenBot found there, no openbot command, no default folder.
+new_home; mkdir -p "$(CFG)" "$IH/srv/ob-auto"
+printf 'OPENBOT_AGENT=opsx\nOPENBOT_AUTOMATION_DIR="~/srv/ob-auto/"\n' > "$(CFG)/openbot.env"
+run_install -- ; rc=$?
+ok "OPENBOT_AUTOMATION_DIR in openbot.env: OpenBot detected, listener unit installed, the folder checked" '[ $rc -eq 0 ] && [ -f "$(LU)" ] && ! grep -q "phone notifications need --with-openbot" "$IH.out" && grep -q "automation folder ~/srv/ob-auto" "$IH.out"'
 
 # Upgrade from ntfy
 new_home; mkdir -p "$(CFG)" "$IH/.local/state/tmux-opsx/ntfy" "$IH/.local/share/tmux-opsx/bin"

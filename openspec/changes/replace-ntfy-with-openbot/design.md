@@ -57,8 +57,9 @@ The listener keeps a list of open deliveries in the notify state directory. It p
 - The nonce must equal the delivery's nonce and be live by the existing rules.
 - The answer is compared, ignoring case, with the recorded option labels. A match follows today's typing path.
 - Any other answer is free text. It is cut to one line, control characters are removed, it is capped at 500 characters, and it is typed literally through `opsx-window.sh type`:
-  - a PR question gets the text plus Enter;
+  - a PR question gets the text plus Enter. The text lands on the agent CLI's prompt line, so every leading blank and punctuation character is removed first: the line starts with a letter, a digit or another non-punctuation character and cannot run as a shell command (`!`), a slash command (`/`) or another first-character trigger. Text with nothing left after that types nothing and the user is told to answer in the terminal;
   - a Claude question gets `menu-keys <options+1>` to reach the "type something" entry, then the text plus Enter. If no reliable key sequence for that entry is known, Claude free text is refused: nothing is typed and the user is told.
+- A delivery whose question the listener closed itself (D5) types nothing and sends nothing, whatever the reply says.
 - A completed delivery with no well-formed answer line types nothing and sends one "could not read the answer" finished message, at most once per nonce.
 
 ### D5. One queue: unblock stale questions
@@ -124,7 +125,7 @@ What the driving agent does:
 
 ## Risks / Trade-offs
 
-- **An LLM sits between the user's answer and opsx.** It might paraphrase the answer or ignore the format. Mitigations: the strict `ANSWER <nonce>:` line, comparing against the offered option labels, and refusing malformed answers. Even a fooled relay agent can only cause text to be typed into a pane that has a live question. The text is sanitized and capped, and the nonce has to match.
+- **An LLM sits between the user's answer and opsx.** It might paraphrase the answer or ignore the format. Mitigations: the strict `ANSWER <nonce>:` line, comparing against the offered option labels, and refusing malformed answers. Even a fooled relay agent can only cause text to be typed into a pane that has a live question. The text is sanitized and capped, PR free text cannot start with a command character (D4), and the nonce has to match.
 - **Prompt injection through question text.** Questions come from agent panes. The event is wrapped as data, and the relay agent has no tools that could act on it.
 - **Free text widens what a phone answer can type.** The user asked for this. It stays gated by a live nonce and the window still showing the question. For Claude questions it is typed only into the question menu's text field.
 - **Phone pushes only when away.** OpenBot does not push while the user is active at its desktop app. On a headless server with no desktop client this does not apply.

@@ -59,8 +59,10 @@
 ## 7. Docs, evals and cleanup
 
 - [x] 7.1 Rewrite the README Notifications section: setup, trust model (D1, D8), cost (D6), the noncommercial license note, and the gap for non-Claude CLIs. Also update the component tree, the `install.sh` table rows and the uninstall paragraph. Update the `openspec/config.yaml` context lines about ntfy.
-- [ ] 7.2 Update or remove the `evals/expose-install/*` checks that assert ntfy. Run `opsx-eval.sh` for `mobile-notify` and `notify-actions`.
+- [x] 7.2 Update or remove the `evals/expose-install/*` checks that assert ntfy. Run `opsx-eval.sh` for `mobile-notify` and `notify-actions`.
+  - Done: no ntfy check is left in `evals/expose-install` (eval commit 5986fb3); `opsx-eval.sh --capability mobile-notify --capability notify-actions`: 43 pass, 0 fail, 0 missing.
 - [x] 7.3 Run `bash tests/test-notify.sh`, `bash tests/test-expose.sh` and `shellcheck` on the changed scripts. Run `openspec validate replace-ntfy-with-openbot --strict`.
+  - Note: `tests/test-expose.sh` has one failure that is already on main and not from this change: "no flag: no expose output" trips on the /opsx-plan install line "published through /expose when configured" (`install.sh`, the opsx-plan step). All other checks pass.
 - [ ] 7.4 Manual end-to-end test on the phone:
   - a `pr.sh note` with options, answered by tapping an option;
   - the same note answered with free text;
