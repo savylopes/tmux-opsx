@@ -24,7 +24,9 @@
 # `curl -H @<automation>/headers`, so the token is never in argv, a prompt,
 # the repository or stdout. The message is a fixed instruction followed by
 # the event between the markers `--- opsx event ---` and `--- end ---`, to be
-# read as data. clientMessageId is `opsx-<nonce>`.
+# read as data; inside the event every run of three or more dashes
+# (Unicode dashes too, spaces between allowed) becomes `--`, so the markers
+# cannot be imitated. clientMessageId is `opsx-<nonce>`.
 # - A decision with a nonce asks the relay agent to put the question (and up
 #   to 3 options) to the user with its question tool, which makes the app
 #   push "waits for input", and to end its turn with exactly
@@ -43,7 +45,8 @@
 # every command but test/info/status does nothing and exits 0; without a
 # readable automation folder nothing is sent.
 #
-# Sending never breaks the caller: curl gets --max-time 5, errors are
+# Sending never breaks the caller: curl gets --max-time 5 (and --noproxy
+# '*', so http_proxy never sees the token or the text), errors are
 # logged to ~/.local/state/tmux-opsx/notify/notify.log, and send/mark/flush/
 # hook always exit 0. A 429 (the agent's Requests an hour limit) drops the push
 # and logs it once, with no retry. The relay agent id comes from GET
@@ -89,14 +92,23 @@
 # on the last answer line `ANSWER <nonce>: <text>` with the push's nonce, and
 # only while the nonce is live (recorded, at most 1 hour old, the window still
 # shows the question: claude = on the pane's visible screen, pr = the ask=
-# line in the PR state). It then forgets the nonce and types:
+# line in the PR state), and only while the pane's foreground process is
+# the agent CLI (claude for a Claude question; for a PR question claude,
+# codex, gemini, opencode, agent, cursor-agent or the window's
+# @opsx_agent_cli, also as a node/bun/deno script; never a shell): else it
+# forgets the nonce, types nothing and pushes "answer in the terminal". It
+# then forgets the nonce and types:
 # - an answer equal to option n (case ignored): pr -> the label as one line
 #   through opsx-window.sh type; claude -> the keys of `menu-keys <n>` through
 #   opsx-window.sh keys;
 # - any other answer as free text, cut to its first line, without control
 #   characters, at most 500 characters: pr -> the text and Enter; claude ->
 #   `menu-keys <options+1>` (the "Type something" entry), then the text and
-#   Enter (refused with a push when menu-keys has no such entry).
+#   Enter (refused with a push when menu-keys has no such entry). Free text
+#   is typed only when the listener saw the relay agent's question open for
+#   that delivery (GET /pending while it ran, recorded as asked=<requestId>;
+#   read only until seen): else nothing is typed and an "answer in the
+#   terminal" push says so.
 # A completed decision without such a line types nothing and sends one "could
 # not read the answer" push. A well-formed answer with a dead nonce types
 # nothing and sends one "already answered or expired" push (once per nonce per
@@ -192,15 +204,16 @@ api_ready() {
 }
 
 # api_call <method> <path> [json-body]: one request; sets API_CODE (000 when
-# curl failed) and API_BODY. The token goes only through -H @headers.
+# curl failed) and API_BODY. The token goes only through -H @headers, and
+# --noproxy '*' keeps the request on loopback whatever http_proxy says.
 api_call() {
   local m=$1 p=$2 resp
   API_CODE=000 API_BODY=""
   if [ $# -ge 3 ]; then
-    resp=$(printf '%s' "$3" | curl -sS --max-time 5 -X "$m" -H "@$API_HDR" \
+    resp=$(printf '%s' "$3" | curl -sS --noproxy '*' --max-time 5 -X "$m" -H "@$API_HDR" \
              -H 'Content-Type: application/json' --data-binary @- -w '\n%{http_code}' "$API_URL$p" 2>/dev/null) || return 1
   else
-    resp=$(curl -sS --max-time 5 -X "$m" -H "@$API_HDR" -w '\n%{http_code}' "$API_URL$p" </dev/null 2>/dev/null) || return 1
+    resp=$(curl -sS --noproxy '*' --max-time 5 -X "$m" -H "@$API_HDR" -w '\n%{http_code}' "$API_URL$p" </dev/null 2>/dev/null) || return 1
   fi
   API_CODE=${resp##*$'\n'}
   [[ $API_CODE =~ ^[0-9]{3}$ ]] || API_CODE=000
@@ -729,12 +742,14 @@ one_line() {
   printf '%s' "$s"
 }
 
-# defuse <text>: the data markers cannot be closed from inside the event.
+# defuse <text>: the data markers cannot be imitated from inside the event.
+# Unicode dashes become "-", then every run of three or more dashes (spaces
+# between them allowed) becomes "--", so no line of the event can look like
+# "--- end ---" or "--- opsx event ---" in any case or spacing.
 defuse() {
-  local s=$1
-  s=${s//--- end ---/-- end --}
-  s=${s//--- opsx event ---/-- opsx event --}
-  printf '%s' "$s"
+  # U+2010-2015, U+2212, U+FE58, U+FE63, U+FF0D in UTF-8 bytes (any locale; BSD sed has no \x).
+  local d=$'\xe2\x80\x90|\xe2\x80\x91|\xe2\x80\x92|\xe2\x80\x93|\xe2\x80\x94|\xe2\x80\x95|\xe2\x88\x92|\xef\xb9\x98|\xef\xb9\xa3|\xef\xbc\x8d'
+  printf '%s' "$1" | LC_ALL=C sed -E -e "s/$d/-/g" -e 's/-([[:space:]]*-){2,}/--/g'
 }
 
 # event_text <head> <body> <tail>: "<head>\n<body>\n<tail>" (empty parts
@@ -1176,6 +1191,56 @@ prompt_safe() {
   printf '%s' "$s"
 }
 
+# Agent CLIs a phone answer may be typed into (pane_current_command, basename).
+AGENT_CLIS=" claude codex gemini opencode .opencode agent cursor-agent "
+SHELL_NAMES=" sh bash zsh fish dash ksh mksh pdksh tcsh csh ash busybox nu elvish xonsh pwsh "
+# Interpreters an agent CLI may run under; then the foreground process's
+# arguments must name the CLI.
+CLI_HOSTS=" node nodejs bun deno MainThread "
+
+# cli_name_ok <name> <window-cli>: <name> is an agent CLI (never a shell).
+cli_name_ok() {
+  local c=${1##*/} w=${2##*/}
+  c=${c#-}
+  [ -n "$c" ] || return 1
+  case "$SHELL_NAMES" in *" $c "*) return 1 ;; esac
+  case "$AGENT_CLIS" in *" $c "*) return 0 ;; esac
+  [ -n "$w" ] && [ "$c" = "$w" ]
+}
+
+# pane_runs_agent <pane> <kind> <window>: the pane's foreground process is
+# the agent CLI the question came from, not a shell or anything else: kind
+# claude = claude; kind pr = an agent CLI (or the window's @opsx_agent_cli),
+# directly or as the script of node/bun/deno. Fails closed.
+pane_runs_agent() {
+  local pane=$1 kind=$2 win=${3:-} cmd wcli pid fg args w i=0
+  cmd=$(tmux display-message -p -t "$pane" '#{pane_current_command}' 2>/dev/null) || return 1
+  cmd=${cmd##*/}; cmd=${cmd#-}
+  [ -n "$cmd" ] || return 1
+  if [ "$kind" = claude ]; then [ "$cmd" = claude ]; return; fi
+  wcli=""
+  [ -z "$win" ] || wcli=$(tmux show-options -wqv -t "$win" @opsx_agent_cli 2>/dev/null)
+  wcli=${wcli%% *}
+  case "$SHELL_NAMES" in *" ${wcli##*/} "*) wcli="" ;; esac
+  case "$CLI_HOSTS" in
+    *" $cmd "*) ;;
+    *) cli_name_ok "$cmd" "$wcli"; return ;;
+  esac
+  pid=$(tmux display-message -p -t "$pane" '#{pane_pid}' 2>/dev/null)
+  [[ ${pid:-} =~ ^[0-9]+$ ]] || return 1
+  fg=$(ps -o tpgid= -p "$pid" 2>/dev/null | tr -d ' ')
+  [[ ${fg:-} =~ ^[0-9]+$ ]] && [ "$fg" -gt 0 ] || return 1
+  args=$(ps -o args= -p "$fg" 2>/dev/null) || return 1
+  # The interpreter, its options and then the script: look at the first few words.
+  for w in $args; do
+    i=$((i + 1)); [ "$i" -le 4 ] || break
+    case "$w" in -*) continue ;; esac
+    case "$CLI_HOSTS" in *" ${w##*/} "*) continue ;; esac
+    cli_name_ok "$w" "$wcli"; return
+  done
+  return 1
+}
+
 # type_text <pane> <text>: one line + Enter through opsx-window.sh type.
 type_text() {
   local tmp
@@ -1239,6 +1304,23 @@ handle_answer() {
       "A typed answer cannot be entered into this question from the phone. Nothing was typed."
     return 0
   fi
+  # Free text is typed only when the listener saw the relay agent's question
+  # open in OpenBot (GET /pending) for this delivery: an ANSWER line alone,
+  # with no question put to the user, may come from text injected into the event.
+  if [ "$n" -eq 0 ] && [ -z "$(dget "$f" asked)" ]; then
+    win_unlock
+    push_notice "" "" "$label" "${label:+$label: }answer in the terminal" \
+      "The relay agent was not seen asking this question in OpenBot, so the typed answer was not used. Nothing was typed."
+    return 0
+  fi
+  # The pane must still run its agent CLI: in a shell the text would run as a command.
+  if ! pane_runs_agent "$pane" "${kind:-}" "$win"; then
+    forget_reply "$win"; win_unlock
+    notify_log "answer for ${label:-a push} not typed: pane $pane no longer runs an agent CLI"
+    push_notice "" "" "$label" "${label:+$label: }answer in the terminal" \
+      "The window no longer runs its agent CLI. Nothing was typed."
+    return 0
+  fi
   if [ "${kind:-}" = pr ] && [ "$n" -eq 0 ]; then
     text=$(prompt_safe "$text")
     if [ -z "$text" ]; then
@@ -1257,16 +1339,22 @@ handle_answer() {
     claude)
       if [ "$n" -gt 0 ]; then send_keys "$pane" "$n"
       else
-        send_keys "$pane" $((count + 1)) && sleep 0.3 && type_text "$pane" "$text"
+        send_keys "$pane" $((count + 1)) && sleep 0.3 \
+          && pane_runs_agent "$pane" claude "$win" && type_text "$pane" "$text"
       fi ;;
   esac
   return 0
 }
 
-# close_prompt <delivery-file>: answer the relay agent's open question for a
-# dead nonce with "(answered elsewhere)", once.
-close_prompt() {
-  local f=$1 agent label rid rob qids text pick="" n=0 only="" body ids=()
+# pick_prompt <delivery-file>: GET /pending and pick the relay agent's open
+# question for this push: the one whose text names the window, else the only
+# open one (the relay agent runs one message at a time). Sets PICK to
+# "<requestId>\t<question ids>" (empty when none). Returns 1 when the API
+# cannot be reached.
+PICK=""
+pick_prompt() {
+  local f=$1 agent label rid rob qids text n=0 only=""
+  PICK=""
   agent=$(dget "$f" agent) label=$(dget "$f" label)
   valid_id "$agent" || return 0
   api_call GET "/v1/agents/$agent/pending" || return 1
@@ -1275,12 +1363,20 @@ close_prompt() {
     if [ -z "$rid" ] || [ "$rob" != 0 ] || [ -z "$qids" ]; then continue; fi
     [[ $rid =~ ^[A-Za-z0-9._:-]{1,200}$ ]] || continue
     n=$((n + 1)); only="$rid	$qids"
-    if [ -z "$pick" ] && [ -n "$label" ] && [[ $text == *"$label"* ]]; then pick="$rid	$qids"; fi
+    if [ -z "$PICK" ] && [ -n "$label" ] && [[ $text == *"$label"* ]]; then PICK="$rid	$qids"; fi
   done < <(pending_prompts "$API_BODY")
-  # The relay agent runs one message at a time: a lone open question is this one.
-  [ -n "$pick" ] || { [ "$n" -eq 1 ] && pick=$only; }
-  [ -n "$pick" ] || return 0
-  rid=${pick%%$'\t'*}; qids=${pick#*$'\t'}
+  [ -n "$PICK" ] || { [ "$n" -eq 1 ] && PICK=$only; }
+  return 0
+}
+
+# close_prompt <delivery-file>: answer the relay agent's open question for a
+# dead nonce with "(answered elsewhere)", once.
+close_prompt() {
+  local f=$1 agent label rid qids body ids=()
+  agent=$(dget "$f" agent) label=$(dget "$f" label)
+  pick_prompt "$f" || return 1
+  [ -n "$PICK" ] || return 0
+  rid=${PICK%%$'\t'*}; qids=${PICK#*$'\t'}
   IFS=, read -r -a ids <<<"$qids"
   body=$(answers_json "$ELSEWHERE" "${ids[@]}")
   [ -n "$body" ] || return 0
@@ -1289,6 +1385,16 @@ close_prompt() {
     dset "$f" closed "$rid"
     notify_log "closed the relay question of ${label:-a push} ($ELSEWHERE)"
   fi
+  return 0
+}
+
+# note_asked <delivery-file>: record asked=<requestId> once the relay agent's
+# question for this push is open in OpenBot (free text needs it). Reads
+# /pending only until it is seen.
+note_asked() {
+  local f=$1
+  pick_prompt "$f" || return 1
+  [ -z "$PICK" ] || dset "$f" asked "${PICK%%$'\t'*}"
   return 0
 }
 
@@ -1320,6 +1426,8 @@ poll_delivery() {
       if [ "$kind" = decision ] && [ -z "$(dget "$f" closed)" ] \
          && ! nonce_live "$win" "$nonce" "$([ "$age" -lt "$grace" ] && echo 1 || echo 0)"; then
         close_prompt "$f" || return 1
+      elif [ "$kind" = decision ] && [ -z "$(dget "$f" closed)" ] && [ -z "$(dget "$f" asked)" ]; then
+        note_asked "$f" || return 1
       fi ;;
     completed)
       if [ "$kind" = decision ]; then

@@ -1831,6 +1831,39 @@ openbot_priv() {
   esac
 }
 
+# openbot_run_installer <file> <user>: run the checked installer as root from
+# a root-owned copy. In one privileged step it copies the file into a fresh
+# mktemp -d folder (mode 700, owned by root), checks the copy's sha256 when a
+# hash is pinned or given, and runs the copy, so a same-user process cannot
+# swap the file between the check and the run. Without privilege it prints
+# the command, like openbot_priv.
+openbot_run_installer() {
+  local file=$1 user=$2 want="" mode
+  if [ -z "${OPSX_OPENBOT_INSTALLER:-}" ]; then want=$OPENBOT_INSTALLER_SHA256
+  else want=${OPSX_OPENBOT_INSTALLER_SHA256:-}; fi
+  mode=$(expose_priv_mode)
+  case "$mode" in
+    root|sudo) ;;
+    *) openbot_priv bash "$file" --user "$user"; return ;;
+  esac
+  # shellcheck disable=SC2016  # expanded by the privileged bash, not here
+  openbot_priv bash -c '
+    set -u
+    d=$(umask 077; mktemp -d "${TMPDIR:-/tmp}/opsx-openbot.XXXXXX") || exit 1
+    trap "rm -rf \"\$d\"" EXIT
+    cp -- "$1" "$d/install-server.sh" || exit 1
+    chmod 500 "$d/install-server.sh" || exit 1
+    if [ -n "$2" ]; then
+      if command -v sha256sum >/dev/null 2>&1; then got=$(sha256sum "$d/install-server.sh")
+      elif command -v shasum >/dev/null 2>&1; then got=$(shasum -a 256 "$d/install-server.sh")
+      else echo "no sha256sum or shasum to check the OpenBot installer" >&2; exit 1; fi
+      got=${got%% *}
+      [ "$got" = "$2" ] || { echo "the OpenBot installer changed after its check (sha256 $got) — not run" >&2; exit 1; }
+    fi
+    bash "$d/install-server.sh" --user "$3"
+  ' opsx-openbot "$file" "$want" "$user"
+}
+
 openbot_signed_in() { run_as_owner openbot status 2>/dev/null | grep -q '^Account: [^ ]*@'; }
 
 openbot_app_steps() {
@@ -1878,7 +1911,7 @@ openbot_server_step() {
     ok "OpenBot is installed ($(command -v openbot)); --upgrade-openbot reinstalls it at the pinned installer"
   elif openbot_installer; then
     note "running OpenBot's install-server.sh --user $u (it downloads OpenBot's latest release and checks it against the release manifest)"
-    if openbot_priv bash "$OB_INSTALLER" --user "$u"; then
+    if openbot_run_installer "$OB_INSTALLER" "$u"; then
       ok "OpenBot server installed for user $u"
     elif [ $? -ne 2 ]; then
       warn "OpenBot's install-server.sh failed — see its output above; the rest of the install goes on"

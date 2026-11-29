@@ -1266,7 +1266,9 @@ relay agent (default name `opsx`) through OpenBot's Local scripts API on
 `curl -H @<automation>/headers`, so the token is never in argv, a prompt,
 the repository or stdout. The message is a fixed instruction followed by
 the event between the markers `--- opsx event ---` and `--- end ---`, to be
-read as data. clientMessageId is `opsx-<nonce>`.
+read as data; inside the event every run of three or more dashes
+(Unicode dashes too, spaces between allowed) becomes `--`, so the markers
+cannot be imitated. clientMessageId is `opsx-<nonce>`.
 - A decision with a nonce asks the relay agent to put the question (and up
   to 3 options) to the user with its question tool, which makes the app
   push "waits for input", and to end its turn with exactly
@@ -1285,7 +1287,8 @@ that lists the options). The file is parsed, never executed. Without it
 every command but test/info/status does nothing and exits 0; without a
 readable automation folder nothing is sent.
 
-Sending never breaks the caller: curl gets --max-time 5, errors are
+Sending never breaks the caller: curl gets --max-time 5 (and --noproxy
+'*', so http_proxy never sees the token or the text), errors are
 logged to ~/.local/state/tmux-opsx/notify/notify.log, and send/mark/flush/
 hook always exit 0. A 429 (the agent's Requests an hour limit) drops the push
 and logs it once, with no retry. The relay agent id comes from GET
@@ -1331,14 +1334,23 @@ are not in the folder are never read. For a completed decision it acts only
 on the last answer line `ANSWER <nonce>: <text>` with the push's nonce, and
 only while the nonce is live (recorded, at most 1 hour old, the window still
 shows the question: claude = on the pane's visible screen, pr = the ask=
-line in the PR state). It then forgets the nonce and types:
+line in the PR state), and only while the pane's foreground process is
+the agent CLI (claude for a Claude question; for a PR question claude,
+codex, gemini, opencode, agent, cursor-agent or the window's
+@opsx_agent_cli, also as a node/bun/deno script; never a shell): else it
+forgets the nonce, types nothing and pushes "answer in the terminal". It
+then forgets the nonce and types:
 - an answer equal to option n (case ignored): pr -> the label as one line
   through opsx-window.sh type; claude -> the keys of `menu-keys <n>` through
   opsx-window.sh keys;
 - any other answer as free text, cut to its first line, without control
   characters, at most 500 characters: pr -> the text and Enter; claude ->
   `menu-keys <options+1>` (the "Type something" entry), then the text and
-  Enter (refused with a push when menu-keys has no such entry).
+  Enter (refused with a push when menu-keys has no such entry). Free text
+  is typed only when the listener saw the relay agent's question open for
+  that delivery (GET /pending while it ran, recorded as asked=<requestId>;
+  read only until seen): else nothing is typed and an "answer in the
+  terminal" push says so.
 A completed decision without such a line types nothing and sends one "could
 not read the answer" push. A well-formed answer with a dead nonce types
 nothing and sends one "already answered or expired" push (once per nonce per

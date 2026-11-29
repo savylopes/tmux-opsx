@@ -36,6 +36,20 @@ For a Claude question, a free-text answer SHALL send `menu-keys <options+1>` to 
 - **WHEN** a live Claude nonce with 2 options, whose pane shows the question, gets the answer `neither, stop here`
 - **THEN** the pane receives the key sequence of `menu-keys 3`, then `neither, stop here` and Enter
 
+### Requirement: Answers are typed only into the agent CLI
+Before it types an answer (an option, its menu keys, or free text), the listener SHALL check that the asking pane's foreground process is the agent CLI: `claude` for a Claude question; for a PR question a known agent CLI (`claude`, `codex`, `gemini`, `opencode`, `agent`, `cursor-agent`) or the window's `@opsx_agent_cli`, also when run as the script of `node`, `bun` or `deno`; never a shell. Otherwise nothing SHALL be typed, the nonce SHALL be forgotten, and one push SHALL say to answer in the terminal.
+
+#### Scenario: PR pane back at a shell
+- **WHEN** a live PR nonce gets an answer while the asking pane runs `bash` (the agent CLI exited)
+- **THEN** nothing is typed and one push says the window no longer runs its agent CLI
+
+### Requirement: Free text needs an open relay question
+Free text SHALL be typed only when the listener saw the relay agent's question for that delivery open in OpenBot (`GET /pending` while the delivery ran, recorded once as `asked=<requestId>`; `/pending` is not read again for that delivery after that). A free-text answer without it SHALL type nothing and send one push that says to answer in the terminal. Option answers do not need it.
+
+#### Scenario: Free text the relay never asked for
+- **WHEN** a decision delivery completes with `ANSWER <nonce>: <text>` that matches no option, and no open relay question was seen for it
+- **THEN** nothing is typed and one push says to answer in the terminal
+
 ### Requirement: Stale questions are closed in OpenBot
 When a nonce stops being live while its relay question is still pending, the listener SHALL answer that pending prompt through `POST /prompts/:requestId/answer` with `(answered elsewhere)`. It SHALL type nothing for the answer that follows.
 
