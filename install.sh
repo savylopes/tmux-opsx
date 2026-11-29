@@ -104,8 +104,10 @@
 #                                   -> ~/.config/tmux-opsx/tmux-opsx-caddy.service (Linux)
 #                                   -> ~/.local/share/tmux-opsx/bin/caddy (with caddy-dns/cloudflare)
 #      The token comes from $CLOUDFLARE_API_TOKEN or a hidden prompt, never from a
-#      flag. No sudo: a non-root run prints the one systemd command to run; a root
-#      run enables the unit itself. DNS is never changed — add a DNS-only
+#      flag. On Linux it installs, enables and starts the systemd unit itself:
+#      directly as root, else through sudo (passwordless, or asking for the
+#      password in a terminal); without either, or with OPSX_EXPOSE_NO_SUDO=1,
+#      it prints the one command to run. DNS is never changed — add a DNS-only
 #      *.<domain> record pointing at this host yourself.
 #   9b. push notifications (ntfy) unless --skip-notify:
 #                                   -> opsx-notify.sh in every opsx-run skill dir (item 5)
@@ -1443,10 +1445,24 @@ UNIT
   ok "$(tilde "$EXPOSE_UNIT") (systemd unit, runs as $(expose_unit_user), may bind :443)"
 }
 
-# Enable the service as root; otherwise print the one privileged command.
-# A rerun that changed the setup also applies the change to a running proxy.
+# How to run the privileged systemd step: directly as root, else through sudo
+# when it needs no password or there is a terminal to ask for one. Prints
+# "root", "sudo" or nothing (then the caller prints the command instead).
+# OPSX_EXPOSE_NO_SUDO=1 keeps install.sh from calling sudo at all.
+expose_priv_mode() {
+  command -v systemctl >/dev/null 2>&1 || return 0
+  if [ "$(id -u)" -eq 0 ]; then echo root; return 0; fi
+  [ "${OPSX_EXPOSE_NO_SUDO:-0}" = 1 ] && return 0
+  command -v sudo >/dev/null 2>&1 || return 0
+  if sudo -n true 2>/dev/null || [ -t 0 ]; then echo sudo; fi
+}
+
+# Install, enable and (re)start the service. A rerun that changed the setup
+# applies the change to the running proxy: live through the admin API when it
+# can, else by restarting the service.
 expose_service_step() {
-  local cmd installed=$EXPOSE_SYSTEMD_DIR/$EXPOSE_UNIT_NAME.service
+  local cmd mode action verb installed=$EXPOSE_SYSTEMD_DIR/$EXPOSE_UNIT_NAME.service
+  local -a p=()
   if [ "$PLATFORM" = macOS ]; then
     expose_apply_changes
     note "macOS: no service is installed (documented gap). Start Caddy with:"
@@ -1455,38 +1471,41 @@ expose_service_step() {
     return 0
   fi
   expose_write_unit
-  if [ "$(id -u)" -eq 0 ]; then
-    if [ -f "$installed" ] && { [ "$EXPOSE_CONFIG_CHANGED" -eq 1 ] || [ "$EXPOSE_TOKEN_CHANGED" -eq 1 ] \
-         || ! cmp -s "$EXPOSE_UNIT" "$installed"; }; then
-      # Already set up and something changed: restart so Caddy reads the new
-      # caddy.json and expose.env (routes come back via ExecStartPost).
-      if install -m 644 "$EXPOSE_UNIT" "$installed" && systemctl daemon-reload \
-         && systemctl enable "$EXPOSE_UNIT_NAME" && systemctl restart "$EXPOSE_UNIT_NAME"; then
-        ok "restarted $EXPOSE_UNIT_NAME with the new configuration (systemd)"
-      else
-        warn "could not restart $EXPOSE_UNIT_NAME — check: systemctl status $EXPOSE_UNIT_NAME"
-      fi
-    elif install -m 644 "$EXPOSE_UNIT" "$installed" \
-       && systemctl daemon-reload && systemctl enable --now "$EXPOSE_UNIT_NAME"; then
-      ok "enabled and started $EXPOSE_UNIT_NAME (systemd)"
-    else
-      warn "could not enable $EXPOSE_UNIT_NAME — check: systemctl status $EXPOSE_UNIT_NAME"
-    fi
-    return 0
-  fi
   # Push a changed caddy.json into a running proxy now.
   expose_apply_changes
-  if [ -f "$installed" ]; then
-    if ! cmp -s "$EXPOSE_UNIT" "$installed" || [ "$EXPOSE_TOKEN_CHANGED" -eq 1 ] \
+  mode=$(expose_priv_mode)
+  if [ ! -f "$installed" ]; then
+    action=start
+  elif ! cmp -s "$EXPOSE_UNIT" "$installed" || [ "$EXPOSE_TOKEN_CHANGED" -eq 1 ] \
        || { [ "$EXPOSE_CONFIG_CHANGED" -eq 1 ] && [ "$EXPOSE_APPLIED" -eq 0 ]; }; then
-      cmd="sudo install -m 644 \"$EXPOSE_UNIT\" $EXPOSE_SYSTEMD_DIR/ && sudo systemctl daemon-reload && sudo systemctl restart $EXPOSE_UNIT_NAME"
-      warn "the running proxy needs a restart to pick up the new configuration (install.sh never uses sudo):"
-      info "    $cmd"
-    fi
+    action=restart
+  elif [ -n "$mode" ] && ! systemctl is-active --quiet "$EXPOSE_UNIT_NAME" 2>/dev/null; then
+    action=start
+  else
     return 0
   fi
-  cmd="sudo install -m 644 \"$EXPOSE_UNIT\" $EXPOSE_SYSTEMD_DIR/ && sudo systemctl daemon-reload && sudo systemctl enable --now $EXPOSE_UNIT_NAME"
-  warn "one privileged step left — run this once to start the proxy (install.sh never uses sudo):"
+  [ "$mode" = sudo ] && p=(sudo)
+  if [ "$action" = start ]; then verb="enable --now"; else verb=restart; fi
+  cmd="sudo install -m 644 \"$EXPOSE_UNIT\" $EXPOSE_SYSTEMD_DIR/ && sudo systemctl daemon-reload && sudo systemctl $verb $EXPOSE_UNIT_NAME"
+  if [ -n "$mode" ]; then
+    [ "$mode" = sudo ] && note "installing the $EXPOSE_UNIT_NAME service needs root — running it through sudo (it may ask for your password)"
+    # $verb is intentionally split into words.
+    # shellcheck disable=SC2086
+    if "${p[@]}" install -m 644 "$EXPOSE_UNIT" "$installed" && "${p[@]}" systemctl daemon-reload \
+       && "${p[@]}" systemctl enable "$EXPOSE_UNIT_NAME" && "${p[@]}" systemctl $verb "$EXPOSE_UNIT_NAME"; then
+      if [ "$action" = start ]; then
+        ok "enabled and started $EXPOSE_UNIT_NAME (systemd)"
+      else
+        ok "restarted $EXPOSE_UNIT_NAME with the new configuration (systemd)"
+      fi
+      return 0
+    fi
+    warn "could not $action $EXPOSE_UNIT_NAME — check: systemctl status $EXPOSE_UNIT_NAME. To retry by hand:"
+  elif [ "$action" = start ]; then
+    warn "one privileged step left — run this once to start the proxy:"
+  else
+    warn "the running proxy needs a restart to pick up the new configuration:"
+  fi
   info "    $cmd"
 }
 
@@ -1719,6 +1738,8 @@ behind-proxy: true
 auth-file: "$(json_escape "$NTFY_STATE_DIR/auth.db")"
 auth-default-access: deny-all
 cache-file: "$(json_escape "$NTFY_STATE_DIR/cache.db")"
+# iOS instant pushes: ntfy.sh gets only a poll request (message id + topic hash).
+upstream-base-url: https://ntfy.sh
 YML
   local existed=0
   [ -f "$NTFY_SERVER_YML" ] && existed=1

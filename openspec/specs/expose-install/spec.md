@@ -72,11 +72,15 @@ install.sh SHALL fetch a Caddy binary that includes the `dns.providers.cloudflar
 - **THEN** no new Caddy binary is downloaded
 
 ### Requirement: Privileged step
-install.sh SHALL NOT call `sudo`. On Linux it SHALL write a systemd unit that runs Caddy as the installing user with the right to bind port 443. As root it SHALL enable and start that unit itself; otherwise it SHALL print the exact command for the user to run. On macOS it SHALL print how to start Caddy and note that no service is installed.
+On Linux install.sh SHALL write a systemd unit that runs Caddy as the installing user with the right to bind port 443, then install, enable and start it: directly as root, else through `sudo` when sudo needs no password or a terminal can ask for one. Otherwise (no sudo, `OPSX_EXPOSE_NO_SUDO=1`) or on failure it SHALL print the exact command to run. On macOS it SHALL print how to start Caddy and note that no service is installed.
 
-#### Scenario: Non-root Linux
-- **WHEN** a non-root user runs `install.sh --expose-domain dev.example.com` on Linux
-- **THEN** a systemd unit file is written under the user's config, install.sh does not invoke `sudo` or `systemctl`, and its output contains the command that installs and starts the unit
+#### Scenario: Non-root Linux with sudo
+- **WHEN** a non-root user who can use `sudo` runs `install.sh --expose-domain dev.example.com` on Linux
+- **THEN** a systemd unit file is written under the user's config, and install.sh copies it into the systemd directory, reloads systemd, and enables and starts the unit through `sudo`
+
+#### Scenario: Non-root Linux without sudo
+- **WHEN** a non-root user runs `install.sh --expose-domain dev.example.com` on Linux without a terminal and `sudo` asks for a password
+- **THEN** a systemd unit file is written under the user's config, install.sh does not install or start the unit, and its output contains the command that installs and starts the unit
 
 ### Requirement: DNS check
 install.sh SHALL resolve a random name under the domain and compare the addresses with this host's addresses. When the name does not resolve, or resolves only to addresses that are not this host's, it SHALL print a warning that says the wildcard record must be a DNS-only record pointing at this host, and SHALL continue. install.sh SHALL NOT create or change DNS records.

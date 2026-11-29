@@ -6,7 +6,8 @@
 run_explain open "how landing works"; [ $RC -eq 0 ] || fail "rc=$RC: $OUT"
 grep -qE '^fork 1 ' <<<"$OUT" || fail "no fork line: $OUT"
 last=$(tail -1 <<<"$OUT")
-grep -qE 'https?://[^ ]*explain--shop[^ ]*/1/' <<<"$last" || fail "page URL (explain--shop.../1/) not on last line: $last"
+[ "$last" = "page 1 $ROOT/1/index.html" ] || fail "page file path not on last line: $last"
+[ ! -s "$EXPOSE_LOG" ] || fail "open called expose.sh: $(cat "$EXPOSE_LOG")"
 b="$(fdir 1)/brief.md"; [ -f "$b" ] || fail "no brief.md"
 grep -q 'how landing works' "$b" || fail "topic not in brief"
 grep -qi 'page protocol' "$b" || fail "no page protocol section"

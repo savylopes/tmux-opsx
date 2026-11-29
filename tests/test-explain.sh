@@ -112,19 +112,19 @@ ok "csp: styles and fonts from self and Google Fonts only" '[[ "$csp" == *"style
 o=$(printf '## Focus\n- the land gate\n' | $X open "how landing works" --window --lang en,pt 2>&1); rc=$?; echo "$o"
 FID=$(echo "$o" | awk '/^fork /{print $2; exit}')
 ok "open: exit 0, fork line relayed" '[ $rc -eq 0 ] && [[ "$o" == *"fork $FID pane %"* ]]'
-ok "open: page URL is the last line and names /1/" '[ "$(echo "$o" | tail -n1)" = "page 1 https://explain--shop.example.test/1/" ]'
-ok "open: library line, exposure republished, no window" '[[ "$o" == *"# library: https://explain--shop.example.test/"* ]] && [ "$(grep -c "^up --dir $ROOT --name explain " $SP/expose.log)" -eq 1 ] && [ -z "$(tagged)" ]'
+ok "open: page file path is the last line, even with the root served" '[ "$(echo "$o" | tail -n1)" = "page 1 $ROOT/1/index.html" ]'
+ok "open: never calls expose.sh, local-only line, no window" '[ ! -s $SP/expose.log ] && [[ "$o" == *"# local only"* ]] && [[ "$o" == *"# library: $ROOT/index.html"* ]] && [ -z "$(tagged)" ]'
 sleep 1.2
 ok "open: fork meta page_dir = <root>/1" 'grep -qx "page_dir=$ROOT/1" $SD/$FID/meta'
 ok "open: child env FORK_PAGE_DIR" 'grep -qx "FORK_PAGE_DIR=$ROOT/1" $SD/$FID/fake-claude.log'
-ok "open: brief has topic, URL, notes" 'grep -q "how landing works" $SD/$FID/brief.md && grep -q "https://explain--shop.example.test/1/" $SD/$FID/brief.md && grep -q "the land gate" $SD/$FID/brief.md'
+ok "open: brief has topic, URL, notes" 'grep -q "how landing works" $SD/$FID/brief.md && grep -q "Page URL: $ROOT/1/index.html" $SD/$FID/brief.md && grep -q "nothing serves it" $SD/$FID/brief.md && grep -q "the land gate" $SD/$FID/brief.md'
 ok "open: brief has page protocol" 'grep -q "$F page" $SD/$FID/brief.md && grep -q manifest.tsv $SD/$FID/brief.md && grep -q "S P D T C N" $SD/$FID/brief.md && grep -qi mermaid $SD/$FID/brief.md'
 ok "open: brief has the HTML template" 'grep -q "data-label" $SD/$FID/brief.md && grep -q "header.hero" $SD/$FID/brief.md && grep -q "Last-Modified" $SD/$FID/brief.md'
 ok "open: brief names the design vocabulary and SVG-first diagrams" 'for w in "hero" "key cards" "framed figures" "pills" "callouts" "terms list" "inline SVG first" "Keep the fonts <link>"; do grep -qF -- "$w" $SD/$FID/brief.md || exit 1; done'
 ok "open: page .meta records langs=en,pt" 'grep -qx "langs=en,pt" $ROOT/1/.meta'
 ok "open: page protocol is the last section" '[ "$(grep "^## " $SD/$FID/brief.md | tail -n1)" = "## Page protocol (fork $FID)" ]'
 ok "open: claude page allow rule" 'grep -q "page:" $SD/$FID/launch.sh && grep -qx "ARG=plan" $SD/$FID/fake-claude.log'
-ok "open: page .meta (topic, created, fork, session, url)" 'grep -qx "topic=how landing works" $ROOT/1/.meta && grep -q "^created=." $ROOT/1/.meta && grep -qx "fork=$FID" $ROOT/1/.meta && grep -qx "session=es" $ROOT/1/.meta && grep -qx "url=https://explain--shop.example.test/1/" $ROOT/1/.meta'
+ok "open: page .meta (topic, created, fork, session, url)" 'grep -qx "topic=how landing works" $ROOT/1/.meta && grep -q "^created=." $ROOT/1/.meta && grep -qx "fork=$FID" $ROOT/1/.meta && grep -qx "session=es" $ROOT/1/.meta && grep -qx "url=$ROOT/1/index.html" $ROOT/1/.meta'
 ok "open: placeholder written with its sidecar" 'grep -q "how landing works" $ROOT/1/index.html && [ "$(cat $ROOT/1/index.html.sha256)" = "\"$(sha $ROOT/1/index.html)\"" ]'
 
 nwin=$($L list-windows -a | wc -l); npages=$(find $ROOT -mindepth 1 -maxdepth 1 | wc -l)
@@ -137,7 +137,7 @@ ok "open: flags without topic refused" '[ $rc -eq 2 ] && [ "$($L list-windows -a
 
 # --- 2.4 ids, library index ------------------------------------------------
 o2=$($X open "second topic" --window </dev/null 2>&1); F2=$(echo "$o2" | awk '/^fork /{print $2; exit}')
-ok "ids: second page is 2" '[ "$(echo "$o2" | tail -n1)" = "page 2 https://explain--shop.example.test/2/" ] && [ -d $ROOT/2 ]'
+ok "ids: second page is 2" '[ "$(echo "$o2" | tail -n1)" = "page 2 $ROOT/2/index.html" ] && [ -d $ROOT/2 ]'
 sleep 0.5
 # --- --lang: English only by default, one article, no switch --------------
 brieftpl() { awk '/^```html$/ { a = 1; next } a && /^```$/ { exit } a { print }' "$SD/$1/brief.md"; }
@@ -239,7 +239,7 @@ fi
 
 # --- worktree: same root and exposure name ---------------------------------
 ow=$(cd "$SP/wt-change" && $X open "from the worktree" --window </dev/null 2>&1); FW=$(echo "$ow" | awk '/^fork /{print $2; exit}')
-ok "worktree: page under the shop root, same host" '[ "$(echo "$ow" | tail -n1)" = "page 4 https://explain--shop.example.test/4/" ] && [ -f $ROOT/4/.meta ] && [ "$(last_up)" = "$UP" ]'
+ok "worktree: page under the shop root" '[ "$(echo "$ow" | tail -n1)" = "page 4 $ROOT/4/index.html" ] && [ -f $ROOT/4/.meta ]'
 ok "worktree: fork cwd is the worktree" 'grep -qx "cwd=$SP/wt-change" $SD/$FW/meta'
 
 # --- 2.6 share, stop ---------------------------------------------------------
@@ -265,8 +265,8 @@ ok "list after stop: exposed: no, pages still listed" 'echo "$l" | grep -q "^exp
 # --- 2.3 expose not configured --------------------------------------------
 echo unconfigured > $SP/expose.mode; : > $SP/expose.log
 o=$($X open "offline topic" --window </dev/null 2>&1); rc=$?; echo "$o"
-ok "unconfigured: expose up --dir was tried" 'grep -q "^up --dir $ROOT --name explain " $SP/expose.log'
-ok "unconfigured: file path + install hint, fork still opens" '[ $rc -eq 0 ] && [ "$(echo "$o" | tail -n1)" = "page 5 $ROOT/5/index.html" ] && [[ "$o" == *"install.sh --expose-domain"* ]] && [[ "$o" == *"# local only"* ]] && [[ "$o" == *"fork "*" pane %"* ]]'
+ok "unconfigured: open does not call expose.sh" '[ ! -s $SP/expose.log ]'
+ok "unconfigured: file path, fork still opens" '[ $rc -eq 0 ] && [ "$(echo "$o" | tail -n1)" = "page 5 $ROOT/5/index.html" ] && [[ "$o" == *"# local only"* ]] && [[ "$o" == *"fork "*" pane %"* ]]'
 ok "unconfigured: brief has the file path and says nothing serves it" 'FU=$(echo "$o" | awk "/^fork /{print \$2; exit}"); grep -q "Page URL: $ROOT/5/index.html" $SD/$FU/brief.md && grep -q "nothing serves it" $SD/$FU/brief.md'
 s=$($X share --for x 2>&1); rc=$?
 ok "unconfigured: share fails with expose's exit 3" '[ $rc -eq 3 ]'
@@ -280,7 +280,9 @@ ok "serve without expose.sh: exit 0, file path, hint" '[ $rc -eq 0 ] && [ "$(ech
 # --- a failing up: the page is still written, as a file --------------------
 echo fail > $SP/expose.mode; : > $SP/expose.log
 o=$($X open "failing expose" --window </dev/null 2>&1); rc=$?
-ok "up fails: open still succeeds with the file path and says why" '[ $rc -eq 0 ] && [ "$(echo "$o" | tail -n1)" = "page 6 $ROOT/6/index.html" ] && [[ "$o" == *"exit 1"* ]]'
+ok "up would fail: open is unaffected (no expose call), file path" '[ $rc -eq 0 ] && [ "$(echo "$o" | tail -n1)" = "page 6 $ROOT/6/index.html" ] && [ ! -s $SP/expose.log ]'
+o=$($X serve 2>&1); rc=$?
+ok "up fails: serve says why" '[[ "$o" == *"exit 1"* ]]'
 echo ok > $SP/expose.mode
 
 # --- fork failure discards the page ------------------------------------------

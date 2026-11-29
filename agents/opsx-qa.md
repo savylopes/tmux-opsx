@@ -25,6 +25,18 @@ If the change has **no user-facing UI** (API-only, infra, docs), say `VERDICT: S
 
 Work in the **same worktree/branch as the apply**. Do not switch to `main` unless told to.
 
+## Code map (graphify)
+
+If the project has a graphify knowledge graph, query it before reading code broadly, to find the files and symbols behind the screens and flows the change touches:
+
+```bash
+R="$(git rev-parse --path-format=absolute --git-common-dir)/.."; G=
+for d in . "$R" "$R/.."; do [ -f "$d/graphify-out/graph.json" ] && { G="$d/graphify-out/graph.json"; break; }; done
+[ -n "$G" ] && command -v graphify >/dev/null && graphify query "<question>" --graph "$G" --budget 1500
+```
+
+`graphify explain "<symbol>"` and `graphify path "A" "B"` (same `--graph`) describe one node or trace how two connect. The graph can lag behind the code and never includes this change's own edits: use it to decide where to look, then confirm by reading the files. No graph or no `graphify` on PATH: skip this silently. Never build or update a graph.
+
 ## What to check
 
 1. **Spec vs screen.** Read `proposal.md`, `design.md`, and `tasks.md`. Every user-visible requirement that was marked done must be visible and usable.

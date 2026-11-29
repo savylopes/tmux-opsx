@@ -1,0 +1,23 @@
+#!/usr/bin/env bash
+# scenario: expose-install / Non-root Linux with sudo
+# level: L2
+# requirement: Privileged step
+set -u
+. "$EVAL_ROOT/evals/_lib/expose.sh"
+[ "$(uname -s)" = Linux ] || { echo "not Linux"; exit 77; }
+[ "$(id -u)" -ne 0 ] || { echo "running as root; scenario needs a non-root user"; exit 77; }
+# Passwordless sudo and a working systemctl, both shims that only log.
+for t in sudo systemctl; do
+  printf '#!/usr/bin/env bash\nprintf "%s %%s\\n" "$*" >> "$SHIM_LOG"\nexit 0\n' "$t" > "$SHIMS/$t"
+done
+chmod +x "$SHIMS/sudo" "$SHIMS/systemctl"
+SYSD="$EVAL_TMP/systemd"; mkdir -p "$SYSD"
+out=$(CLOUDFLARE_API_TOKEN=t1 OPSX_EXPOSE_SKIP_VERIFY=1 OPSX_CADDY_BIN="$FAKE_CADDY" OPSX_SYSTEMD_DIR="$SYSD" expose_install dev.example.com); rc=$?
+echo "install exit $rc"; echo "$out" | tail -15; echo "-- shim log:"; grep -E '^(sudo|systemctl) ' "$SHIM_LOG"
+[ "$rc" -eq 0 ] || fail "install.sh exited $rc"
+unit=$(find "$XDG_CONFIG_HOME" -name '*.service' | head -1); [ -n "$unit" ] || fail "no systemd unit under $XDG_CONFIG_HOME"
+ub=$(basename "$unit")
+grep -E "^sudo install .*$ub $SYSD/$ub\$" "$SHIM_LOG" >/dev/null || fail "unit not copied into the systemd directory through sudo"
+grep -E '^sudo systemctl daemon-reload' "$SHIM_LOG" >/dev/null || fail "systemd not reloaded through sudo"
+grep -E "^sudo systemctl (enable --now|start) ${ub%.service}" "$SHIM_LOG" >/dev/null || fail "unit not enabled/started through sudo"
+echo OK

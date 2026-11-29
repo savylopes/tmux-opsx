@@ -998,7 +998,7 @@ notify_info() {
   else
     printf 'password: (hidden; opsx notify info --show-password)\n'
   fi
-  printf 'Android:  install ntfy, add server %s, log in as %s, subscribe to %s\n' \
+  printf 'Phone:    install ntfy (Android or iOS), add server %s, log in as %s, subscribe to %s\n' \
     "$NTFY_URL" "${NTFY_USER:-opsx}" "$NTFY_TOPIC"
 }
 

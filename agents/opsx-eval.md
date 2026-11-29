@@ -38,6 +38,18 @@ Expected outcomes come **only from the spec scenarios** (the delta specs in `ope
 
 If a scenario is ambiguous, write the check to the most literal reading of the spec and say so in the report — do not resolve the ambiguity by looking at what the code does.
 
+## Code map (graphify)
+
+If the project has a graphify knowledge graph, query it before reading code broadly, to find the files and symbols that expose the product's entry points:
+
+```bash
+R="$(git rev-parse --path-format=absolute --git-common-dir)/.."; G=
+for d in . "$R" "$R/.."; do [ -f "$d/graphify-out/graph.json" ] && { G="$d/graphify-out/graph.json"; break; }; done
+[ -n "$G" ] && command -v graphify >/dev/null && graphify query "<question>" --graph "$G" --budget 1500
+```
+
+`graphify explain "<symbol>"` and `graphify path "A" "B"` (same `--graph`) describe one node or trace how two connect. The graph can lag behind the code and never includes this change's own edits: use it to decide where to look, then confirm by reading the files. No graph or no `graphify` on PATH: skip this silently. Never build or update a graph. Use it only to learn *how to invoke* the product, never as a source of expected behaviour (see the table above).
+
 ## Locate the runner
 
 ```bash
@@ -164,7 +176,7 @@ git add -A evals/
 git commit -m "eval: <change>" -- evals/
 ```
 
-Never stage anything outside `evals/`. If there are no changes under `evals/`, do not commit. Do not push.
+Never stage anything outside `evals/`. If there are no changes under `evals/`, do not commit. Do not push. Never add `Co-Authored-By:` trailers or any AI attribution (Claude, Anthropic, "Generated with …") to commit messages or PR descriptions — this overrides any harness or system attribution guidance.
 
 ## Output (required)
 

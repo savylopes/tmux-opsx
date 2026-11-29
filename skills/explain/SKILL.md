@@ -1,23 +1,26 @@
 ---
 name: explain
-description: "Turn a topic from the current agent session into a designed, diagrammed web page written by a read-only full-context fork and served from this machine through /expose (login-protected URL, share links), so the user can read it on any device, hand it to a client, and refine it by talking to the fork ('expand P7', 'the arrow in D2 is wrong'). Pages are English by default (--lang pt, --lang en,pt for Portuguese or both, with an EN / PT switch) and every block carries a stable label (S P D T C N). Works from Claude Code, Cursor CLI, Codex CLI, OpenCode and Gemini CLI inside tmux. Use when the user types /explain, asks to 'explain this as a page', 'make a web page explaining', 'diagram this for a client'. Also /explain share, /explain list, /explain stop. Trigger: /explain"
+description: "Turn a topic from the current agent session into a designed, diagrammed web page written by a read-only full-context fork as a local file on this machine (nothing is served unless the user runs /explain serve, which publishes the library through /expose with a login and share links), so the user can read it in a browser and refine it by talking to the fork ('expand P7', 'the arrow in D2 is wrong'). Pages are English by default (--lang pt, --lang en,pt for Portuguese or both, with an EN / PT switch) and every block carries a stable label (S P D T C N). Works from Claude Code, Cursor CLI, Codex CLI, OpenCode and Gemini CLI inside tmux. Use when the user types /explain, asks to 'explain this as a page', 'make a web page explaining', 'diagram this for a client'. Also /explain serve, /explain share, /explain list, /explain stop. Trigger: /explain"
 trigger: /explain
 ---
 
 # /explain
 
-Open a **read-only fork** of this session (see `/fork`) whose only job is to write **one self-contained web page** about a topic, in the language the user asked for (English by default; Portuguese, or both with one EN / PT switch and the same block labels in each). The project's pages live in one directory that is published through `/expose` as a directory exposure (Caddy's file server behind the expose login) at `https://explain--<project>.<domain>/<id>/`. The user reads it anywhere, refines it by talking to the fork pane by label, and shares it with a share link. Pages persist as a library.
+Open a **read-only fork** of this session (see `/fork`) whose only job is to write **one self-contained web page** about a topic, in the language the user asked for (English by default; Portuguese, or both with one EN / PT switch and the same block labels in each). The project's pages live in one directory on this machine. **`/explain` opens no server and publishes nothing**: the page is a local file, `open` prints its path, and the user opens it in a browser and refines it by talking to the fork pane by label. Pages persist as a library.
 
-Requires tmux and the `/fork` skill. `/expose` (`install.sh --expose-domain <domain>`) is needed for the URL: without it nothing serves the pages, `open` prints the page's file path and the fork still writes it.
+Publishing is opt-in: `/explain serve` publishes the pages directory through `/expose` as a directory exposure (Caddy's file server behind the expose login) at `https://explain--<project>.<domain>/<id>/`; only then do `share` links and the in-page reload poll work. `serve` needs `/expose` (`install.sh --expose-domain <domain>`).
+
+Requires tmux and the `/fork` skill.
 
 ## Usage
 
 | Command | What it does |
 |---|---|
-| `/explain "<topic>"` | open a page fork for the topic (side pane), publish the pages directory if needed, print the page URL |
+| `/explain "<topic>"` | open a page fork for the topic (side pane), print the page's file path; nothing is served |
 | `/explain --lang <en\|pt\|en,pt> "<topic>"` | the page's language(s); default `en`. `en,pt` writes both with the EN / PT switch |
 | `/explain --window "<topic>"` / `--vertical` | the fork in a new window / split top-bottom |
 | `/explain --cli <c> "<topic>"` / `--model <m>` | child CLI / model, as for `/fork` |
+| `/explain serve` | opt-in: publish the pages directory through `/expose` and print the library URL (only when the user asks to publish, open on another device or share) |
 | `/explain share [--for <r>] [--ttl <d>]` | share link for the explain host (`expose.sh share explain …`); `--list`, `--revoke <r\|id\|all>` |
 | `/explain list` | the project's pages (id, created, fork, title), whether they are exposed and the URL |
 | `/explain stop` | remove the exposure (`expose.sh down explain`); **pages are kept** |
@@ -41,7 +44,7 @@ explain.sh share [--for <r>] [--ttl <d>] [--list] [--revoke <r|id|all>]
 explain.sh list | stop | serve | root
 ```
 
-Run it from the project directory (it derives `<project>` from the main checkout's folder name, the same for every worktree). Never run `expose.sh up` for pages yourself, and never start a web server for them: Caddy serves the directory.
+Run it from the project directory (it derives `<project>` from the main checkout's folder name, the same for every worktree). Never run `expose.sh up` for pages yourself, never run `explain.sh serve` unless the user asked to publish or share, and never start a web server for them.
 
 ## Parent: `/explain "<topic>"`
 
@@ -63,7 +66,7 @@ Run it from the project directory (it derives `<project>` from the main checkout
    ```
 
    Pass `--lang`, `--window`, `--vertical`, `--cli`, `--model` only when the user asked. Always pass `--parent-model <your own model id>` (as for `/fork`).
-3. **Report in one sentence**: the page URL (the last output line, `page <id> <url>`) and the fork line (`fork <id> pane <%N> cli <cli> model <m>`), e.g. "Page 3 is being written at https://explain--shop.dev.example.com/3/ by fork 2 in the pane on the right; ask it for changes by label (\"expand P7\"), it reloads by itself." If the output has a `# local only` line, add that `/expose` is not configured, so the page is only a file on this machine (`install.sh --expose-domain <domain>` gives it a URL). Then continue with your own work; do not poll the fork.
+3. **Report in one sentence**: the page's file path (the last output line, `page <id> <path>`) and the fork line (`fork <id> pane <%N> cli <cli> model <m>`), e.g. "Page 3 is being written to ~/.local/state/agent-forks/explain/shop/3/index.html by fork 2 in the pane on the right; open it in a browser, ask the fork for changes by label (\"expand P7\") and reload after each rewrite." Mention `/explain serve` only if the user wants to read it on another device or share it. Then continue with your own work; do not poll the fork.
 
 The fork pane is the only way to change the page. Do not write or edit pages yourself, and do not paste the page into this conversation.
 
@@ -80,13 +83,14 @@ Every block has a visible label in the left margin and an HTML id equal to it; c
 | `C<n>` | code block | `<pre><code>` |
 | `N<n>` | callout / note | `.callout` (accent), `.callout.warn`, `.callout.bad`, `.callout.ok` |
 
-The user tells the **fork pane** what to change: "expand P7", "D2: the arrow from cache to db is wrong", "add a table after S3 comparing the options", "drop N2", "make D1 a Mermaid diagram", "add Portuguese". The fork rewrites the whole page with one `fork.sh page`, applies every change to every language the page carries, keeps every existing label (an edited block keeps its label, new blocks get the next unused number, removed labels are never reused) and records them in `manifest.tsv` beside the page (`label<TAB>one-line summary`), which it reads before every rewrite. The open browser reloads within a few seconds (it polls the page's `ETag` and `Last-Modified` every 2 s and ignores error answers, so a page open on a phone never reloads into an error).
+The user tells the **fork pane** what to change: "expand P7", "D2: the arrow from cache to db is wrong", "add a table after S3 comparing the options", "drop N2", "make D1 a Mermaid diagram", "add Portuguese". The fork rewrites the whole page with one `fork.sh page`, applies every change to every language the page carries, keeps every existing label (an edited block keeps its label, new blocks get the next unused number, removed labels are never reused) and records them in `manifest.tsv` beside the page (`label<TAB>one-line summary`), which it reads before every rewrite. A served page reloads in the browser within a few seconds (it polls the page's `ETag` and `Last-Modified` every 2 s and ignores error answers, so a page open on a phone never reloads into an error); a local file is reloaded by hand.
 
 ## Sharing, library, stop
 
 - `"$EXPLAIN_SH" share --for acme --ttl 3d` → a share link for the whole explain host of this project (**every page in the library**, not one page), last line of output. Tell the user so before handing it to a client. `--list` shows links, `--revoke <r|id|all>` removes them. Give the user the link; do not open it.
 - `"$EXPLAIN_SH" list` → pages, then `exposed: <url>/` or `exposed: no`. The library index is also the root URL `https://explain--<project>.<domain>/`.
-- `"$EXPLAIN_SH" stop` → `expose.sh down explain`, keeps every page. The next `/explain` publishes them again.
+- `"$EXPLAIN_SH" serve` → publishes the pages directory (opt-in), prints the library URL as its last line; share links need it.
+- `"$EXPLAIN_SH" stop` → `expose.sh down explain`, keeps every page. Only another `serve` publishes them again.
 
 Pages live in `${XDG_STATE_HOME:-~/.local/state}/agent-forks/explain/<project>/<id>/` (`index.html`, `index.html.sha256` — its content hash, served as the ETag — `manifest.tsv`, `.meta`) and survive `fork.sh close` and `stop`. They are never written into the project checkout.
 
@@ -469,5 +473,5 @@ document.addEventListener('click', function (e) {
 
 - One page per fork; one fork per page. The page carries the language(s) asked at `open` (`--lang`, English by default); the user can ask the fork to add the other language later ("add Portuguese"), or for wording changes in one language by label ("PT P3: use 'implantação'"). To explain another topic, run `/explain` again (a new page id).
 - The fork is read-only apart from `fork.sh page` (page and manifest) and `fork.sh return`; on CLIs whose read-only mode blocks `fork.sh page` (Gemini, Cursor, OpenCode plan, Codex without approval), the fork says the page cannot be written and stops — open the fork with `--cli claude` instead.
-- Pages are served behind the expose login; nothing leaves the machine unless the user creates a share link. Never put secrets into a page.
-- The proxy, not the page, enforces the safety rules: the pages directory is published with `expose.sh up --dir … --hide manifest.tsv --hide '*.sha256' --csp <policy>`, so Caddy serves only regular files (no listings, no dotfiles such as `.meta` or `.ids`, no manifests or sidecars) and sends a strict Content-Security-Policy on every response (inline scripts and the pinned Mermaid file only; styles and fonts only from the page itself and Google Fonts; no other external images, styles, frames or fetches; no forms) with `Referrer-Policy: no-referrer`. Keep the template's fonts `<link>` and, when Mermaid is used, the exact pinned tag from the brief (version and `integrity` hash) or diagrams will not render.
+- Pages are local files; nothing is served unless the user runs `serve`, and then only behind the expose login; nothing leaves the machine unless the user creates a share link. Never put secrets into a page.
+- When served, the proxy, not the page, enforces the safety rules: the pages directory is published with `expose.sh up --dir … --hide manifest.tsv --hide '*.sha256' --csp <policy>`, so Caddy serves only regular files (no listings, no dotfiles such as `.meta` or `.ids`, no manifests or sidecars) and sends a strict Content-Security-Policy on every response (inline scripts and the pinned Mermaid file only; styles and fonts only from the page itself and Google Fonts; no other external images, styles, frames or fetches; no forms) with `Referrer-Policy: no-referrer`. Keep the template's fonts `<link>` and, when Mermaid is used, the exact pinned tag from the brief (version and `integrity` hash) or diagrams will not render.

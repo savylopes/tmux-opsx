@@ -746,7 +746,9 @@ run_install() {
   local envs=()
   while [ "$1" != -- ]; do envs+=("$1"); shift; done; shift
   # The ntfy push server (add-mobile-notify) uses the fake ntfy, never a download.
-  env -u XDG_CONFIG_HOME -u XDG_STATE_HOME -u TMUX HOME="$IH" PATH="$SH:$PATH" NO_COLOR=1 \
+  # OPSX_EXPOSE_NO_SUDO=1 by default (the print-the-command path); a case
+  # passes OPSX_EXPOSE_NO_SUDO=0 to exercise the sudo path against the shims.
+  env -u XDG_CONFIG_HOME -u XDG_STATE_HOME -u TMUX HOME="$IH" PATH="$SH:$PATH" NO_COLOR=1 OPSX_EXPOSE_NO_SUDO=1 \
     OPSX_NTFY_BIN="$REPO/tests/fake-ntfy.sh" FAKE_NTFY_DIR="$IH.ntfy" "${envs[@]}" \
     bash "$REPO/install.sh" "${INSTALL_FLAGS[@]}" "$@" </dev/null > "$IH.out" 2>&1
 }
@@ -802,7 +804,7 @@ if command -v jq >/dev/null 2>&1; then
   ok "caddy.json: unix admin socket in mode-700 dir" 'a=$(jq -r ".admin.listen" "$J"); [[ "$a" == unix/* ]] && [ "$(dirname "${a#unix/}")" = "$STD" ] && [ "$(stat -c %a "$STD")" = 700 ]'
 fi
 ok "systemd unit written under user config" 'grep -q "^ExecStart=.* run --config" "$CFG/tmux-opsx-caddy.service" && ! grep -q -- "--resume" "$CFG/tmux-opsx-caddy.service" && grep -q "^ExecStartPost=-.*/expose/expose.sh\" list" "$CFG/tmux-opsx-caddy.service" && grep -q "^AmbientCapabilities=CAP_NET_BIND_SERVICE" "$CFG/tmux-opsx-caddy.service" && grep -q "^EnvironmentFile=$CFG/expose.env" "$CFG/tmux-opsx-caddy.service"'
-ok "non-root: no sudo/systemctl invoked" '[ ! -e "$SP/privileged.log" ]'
+ok "non-root, OPSX_EXPOSE_NO_SUDO=1: no sudo/systemctl invoked" '[ ! -e "$SP/privileged.log" ]'
 ok "non-root: prints the systemctl command" 'grep -q "sudo systemctl enable --now tmux-opsx-caddy" "$IH.out" && grep -q "sudo install -m 644 .*tmux-opsx-caddy.service" "$IH.out"'
 ok "DNS check warns, install still ok" 'grep -q "\*.dev.example.com" "$IH.out" && grep -qi "DNS-only" "$IH.out"'
 
@@ -853,6 +855,17 @@ sed -i "s| run --config| run --resume --config|" "$SYSD/tmux-opsx-caddy.service"
 run_install OPSX_EXPOSE_SKIP_VERIFY=1 OPSX_CADDY_BIN="$SP/caddy-ok/caddy" OPSX_SYSTEMD_DIR="$SYSD" -- --expose-domain other.example.com; rc=$?
 ok "stale installed unit: prints reinstall + restart" '[ $rc -eq 0 ] && grep -q "sudo install -m 644 .*tmux-opsx-caddy.service.* $SYSD/ && sudo systemctl daemon-reload && sudo systemctl restart tmux-opsx-caddy" "$IH.out"'
 cp "$CFG/tmux-opsx-caddy.service" "$SYSD/"
+# sudo path: not installed yet, sudo works without a password -> install.sh
+# installs, enables and starts the unit itself through sudo (shims only log).
+SYSD2=$SP/systemd2; mkdir -p "$SYSD2"; rm -f "$SP/privileged.log"
+run_install OPSX_EXPOSE_NO_SUDO=0 OPSX_EXPOSE_SKIP_VERIFY=1 OPSX_CADDY_BIN="$SP/caddy-ok/caddy" OPSX_SYSTEMD_DIR="$SYSD2" -- --expose-domain other.example.com; rc=$?
+ok "sudo available: installs + enables + starts the unit via sudo" '[ $rc -eq 0 ] && grep -q "^sudo install -m 644 .*tmux-opsx-caddy.service $SYSD2/tmux-opsx-caddy.service" "$SP/privileged.log" && grep -q "^sudo systemctl daemon-reload" "$SP/privileged.log" && grep -q "^sudo systemctl enable --now tmux-opsx-caddy" "$SP/privileged.log" && grep -q "enabled and started tmux-opsx-caddy" "$IH.out"'
+# sudo needs a password and there is no terminal -> nothing installed, command printed
+mkdir -p "$SP/nosudo"
+printf '#!/bin/sh\necho "sudo $*" >> "%s/privileged.log"\nexit 1\n' "$SP" > "$SP/nosudo/sudo"; chmod +x "$SP/nosudo/sudo"
+rm -f "$SP/privileged.log"
+run_install OPSX_EXPOSE_NO_SUDO=0 PATH="$SP/nosudo:$SH:$PATH" OPSX_EXPOSE_SKIP_VERIFY=1 OPSX_CADDY_BIN="$SP/caddy-ok/caddy" OPSX_SYSTEMD_DIR="$SYSD2" -- --expose-domain other.example.com; rc=$?
+ok "sudo needs a password, no terminal: prints the command, installs nothing" '[ $rc -eq 0 ] && grep -q "sudo systemctl enable --now tmux-opsx-caddy" "$IH.out" && ! grep -qv "^sudo -n true" "$SP/privileged.log"'
 # proxy stopped during a domain change: nothing to load, it reads caddy.json at start
 stop_fake
 run_install OPSX_EXPOSE_SKIP_VERIFY=1 OPSX_CADDY_BIN="$SP/caddy-ok/caddy" OPSX_SYSTEMD_DIR="$SYSD" -- --expose-domain third.example.com; rc=$?

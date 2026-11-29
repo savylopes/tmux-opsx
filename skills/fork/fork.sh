@@ -700,8 +700,9 @@ page_protocol() {
 ## Page protocol (fork $id)
 
 - Your job is to write **one web page** that explains the topic above. It is
-  served from this machine behind the expose login (the page URL is in the
-  brief) and is the only thing you may write besides your return result.
+  a file on this machine (its path or URL is in the brief; it is served
+  behind the expose login only if the user publishes it with /explain serve)
+  and is the only thing you may write besides your return result.
 - Write the **whole page** every time, as one self-contained HTML document,
   by running exactly:
 
@@ -765,7 +766,7 @@ page_protocol() {
   credentials you saw in the conversation or in tool output, not even
   partially or "redacted by hand". Name the setting instead (\`\$STRIPE_KEY\`,
   "the owner key"). The page may be shared beyond the user.
-- The page is served with a strict Content-Security-Policy: no external
+- If published, the page is served with a strict Content-Security-Policy: no external
   scripts except the pinned Mermaid tag from the template, no external
   images, fonts, styles, frames or fetches, no forms. Keep everything inline
   (\`data:\` URIs for images) and do not add other external resources.

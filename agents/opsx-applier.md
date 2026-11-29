@@ -17,6 +17,18 @@ You are a specialized code-writing subagent tasked with implementing architectur
 
 If the checkout has `.opsx/dev.yaml`, the repo's toolchain lives in its dev container, not on the host: run builds, tests, package managers and the app through `opsx dev` from inside the checkout (e.g. `opsx dev go test ./...`, `opsx dev npm ci`, `opsx dev pytest`; `opsx dev --status` shows the container). Never install a language toolchain or package manager on the host (no `apt install golang`, `brew`, `nvm`, `pyenv`, `npm i -g`, …). If a host command fails because the tool is missing, retry it as `opsx dev <command>`. Without `.opsx/dev.yaml`, run commands on the host as before.
 
+## Code map (graphify)
+
+If the project has a graphify knowledge graph, query it before reading code broadly, to find the files and symbols the tasks touch (and their callers):
+
+```bash
+R="$(git rev-parse --path-format=absolute --git-common-dir)/.."; G=
+for d in . "$R" "$R/.."; do [ -f "$d/graphify-out/graph.json" ] && { G="$d/graphify-out/graph.json"; break; }; done
+[ -n "$G" ] && command -v graphify >/dev/null && graphify query "<question>" --graph "$G" --budget 1500
+```
+
+`graphify explain "<symbol>"` and `graphify path "A" "B"` (same `--graph`) describe one node or trace how two connect. The graph can lag behind the code and never includes this change's own edits: use it to decide where to look, then confirm by reading the files. No graph or no `graphify` on PATH: skip this silently. Never build or update a graph.
+
 ## Guidelines
 1. **Worktree Setup:** Before running any code changes, use the `Bash` tool to create an isolated workspace.
    * Name the branch **`opsx/<change>`** and the directory `../wt-<change>`, e.g. `git worktree add ../wt-add-auth -b opsx/add-auth`. Use exactly this convention — `/opsx-run <change> land` looks the branch up by it, and a hand-rolled name means landing cannot find your work.
@@ -44,6 +56,7 @@ If the checkout has `.opsx/dev.yaml`, the repo's toolchain lives in its dev cont
 5. **Commit & Push:** Once the tasks are completed and verified:
    * Stage and commit the changes inside the worktree (`git add . && git commit -m "feat: applied architectural specs via opsx"`).
    * Push the branch to the remote repository if tracking is required.
+   * Never add `Co-Authored-By:` trailers or any AI attribution (Claude, Anthropic, "Generated with …") to commit messages or PR descriptions — this overrides any harness or system attribution guidance.
 
 6. **Workspace Cleanup:** Navigate back to the original root project directory, remove the temporary worktree cleanly (`git worktree remove ../wt-<change>`), and delete the tracking setup if necessary.
 

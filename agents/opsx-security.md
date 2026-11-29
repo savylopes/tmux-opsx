@@ -23,6 +23,18 @@ If the change has **no security-relevant surface**, say `VERDICT: SKIP` with a o
 
 Work in the **same worktree/branch as the apply**. Do not switch to `main` unless told to.
 
+## Code map (graphify)
+
+If the project has a graphify knowledge graph, query it before reading code broadly, to find the files and symbols the change touches, and how untrusted input reaches them:
+
+```bash
+R="$(git rev-parse --path-format=absolute --git-common-dir)/.."; G=
+for d in . "$R" "$R/.."; do [ -f "$d/graphify-out/graph.json" ] && { G="$d/graphify-out/graph.json"; break; }; done
+[ -n "$G" ] && command -v graphify >/dev/null && graphify query "<question>" --graph "$G" --budget 1500
+```
+
+`graphify explain "<symbol>"` and `graphify path "A" "B"` (same `--graph`) describe one node or trace how two connect. The graph can lag behind the code and never includes this change's own edits: use it to decide where to look, then confirm by reading the files. No graph or no `graphify` on PATH: skip this silently. Never build or update a graph.
+
 ## What to check
 
 1. **Secrets and credentials.** Hardcoded API keys, passwords, tokens, private keys in source or committed config.

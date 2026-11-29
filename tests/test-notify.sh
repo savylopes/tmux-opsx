@@ -726,7 +726,7 @@ H1=$IH
 ok "install with domain + fake ntfy exits 0" '[ $rc -eq 0 ]'
 ok "5.1: the install step reports the ntfy binary from \$OPSX_NTFY_BIN" 'grep -q "ntfy .*fake-ntfy.sh (from \$OPSX_NTFY_BIN)" "$IH.out"'
 Y=$(CFG)/ntfy-server.yml
-ok "5.2: server.yml: base-url, loopback listen, behind-proxy, deny-all, state under ~/.local/state/tmux-opsx/ntfy" 'grep -qx "base-url: https://ntfy.dev.example.com" "$Y" && grep -qx "listen-http: 127.0.0.1:2586" "$Y" && grep -qx "behind-proxy: true" "$Y" && grep -qx "auth-default-access: deny-all" "$Y" && grep -qx "auth-file: \"$IH/.local/state/tmux-opsx/ntfy/auth.db\"" "$Y" && grep -qx "cache-file: \"$IH/.local/state/tmux-opsx/ntfy/cache.db\"" "$Y"'
+ok "5.2: server.yml: base-url, loopback listen, behind-proxy, deny-all, iOS upstream, state under ~/.local/state/tmux-opsx/ntfy" 'grep -qx "base-url: https://ntfy.dev.example.com" "$Y" && grep -qx "listen-http: 127.0.0.1:2586" "$Y" && grep -qx "behind-proxy: true" "$Y" && grep -qx "auth-default-access: deny-all" "$Y" && grep -qx "auth-file: \"$IH/.local/state/tmux-opsx/ntfy/auth.db\"" "$Y" && grep -qx "cache-file: \"$IH/.local/state/tmux-opsx/ntfy/cache.db\"" "$Y" && grep -qx "upstream-base-url: https://ntfy.sh" "$Y"'
 U=$(CFG)/tmux-opsx-ntfy.service
 ok "5.2: unit ExecStart is the installed ntfy with the config" 'grep -qx "ExecStart=\"$FNTFY\" serve --config \"$Y\"" "$U" && grep -q "^User=$(id -un)$" "$U" && grep -q "^WantedBy=multi-user.target" "$U"'
 ok "5.2: non-root: no sudo/systemctl run, prints the enable command" 'no_priv && grep -q "sudo install -m 644 .*tmux-opsx-ntfy.service.* $SYSD/ && sudo systemctl daemon-reload && sudo systemctl enable --now tmux-opsx-ntfy" "$IH.out"'

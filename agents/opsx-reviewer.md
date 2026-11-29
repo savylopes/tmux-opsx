@@ -23,6 +23,18 @@ If the change has **no implementation surface** (docs-only, spec-only, or metada
 
 Work in the **same worktree/branch as the apply**. Do not switch to `main` unless told to.
 
+## Code map (graphify)
+
+If the project has a graphify knowledge graph, query it before reading code broadly, to find the files and symbols the change touches, and the callers its diff could break:
+
+```bash
+R="$(git rev-parse --path-format=absolute --git-common-dir)/.."; G=
+for d in . "$R" "$R/.."; do [ -f "$d/graphify-out/graph.json" ] && { G="$d/graphify-out/graph.json"; break; }; done
+[ -n "$G" ] && command -v graphify >/dev/null && graphify query "<question>" --graph "$G" --budget 1500
+```
+
+`graphify explain "<symbol>"` and `graphify path "A" "B"` (same `--graph`) describe one node or trace how two connect. The graph can lag behind the code and never includes this change's own edits: use it to decide where to look, then confirm by reading the files. No graph or no `graphify` on PATH: skip this silently. Never build or update a graph.
+
 ## What to check
 
 1. **Spec fidelity.** Read `proposal.md`, `design.md`, and `tasks.md`. Every checked task must be reflected in the code. Flag spec drift (claimed done but missing in code).
@@ -31,6 +43,7 @@ Work in the **same worktree/branch as the apply**. Do not switch to `main` unles
 4. **Tests.** If the repo has tests for the changed area, run the smallest relevant suite (`npm test`, `pytest`, `go test ./...`, etc.). Failing tests are P0/P1 findings even if the diff looks fine.
 5. **Maintainability.** Naming, duplication, dead code, missing types/docs where the project expects them, complexity vs design intent.
 6. **Regression risk.** Changes that break existing behavior without updating tests or docs.
+7. **Project review rules.** Resolve the OpenSpec root (`openspec context --json`, `root.path`) and read `<root.path>/openspec/config.yaml` when it exists. Treat its `context` as constraints on the project and apply every entry of `rules.review` as an additional check, with the severity each entry states (default P1). These entries are the project's own gate (for example: evaluate the diff against the client requirements it claims to serve, against a technical requirements document, or against the repository documentation) and are as binding as the checks above. Never copy the config into your report; cite what each entry asks you to cite. No config, or no `rules.review`: skip this step silently.
 
 Do **not** drive a browser or judge visual polish — that is ops-qa. You may note obvious UI-code bugs (wrong hook, missing render) if visible in source without browser.
 

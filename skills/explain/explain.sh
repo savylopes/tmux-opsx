@@ -4,15 +4,16 @@
 # /explain turns a topic from the current agent session into a designed,
 # diagrammed, addressable web page. A read-only fork (fork.sh open
 # --page-dir) writes the page; this script keeps the project's pages in one
-# directory and publishes that directory through /expose, which serves it
-# with Caddy's file server behind the expose login.
+# directory on this machine. `open` never publishes anything: the page is a
+# local file. `serve` (opt-in) publishes that directory through /expose,
+# which serves it with Caddy's file server behind the expose login.
 #
 # Usage:
 #   explain.sh open "<topic>" [--lang en|pt|en,pt] [--window] [--vertical]
 #                   [--cli <c>] [--model <m>] [--parent-model <m>] [--brief-only]
 #                   [-- "<topic>"]  [< brief]
 #   explain.sh native [--cli <c>] [--brief-only]    (= fork.sh native)
-#   explain.sh serve                    publish the pages root, print its URL
+#   explain.sh serve                    opt-in: publish the pages root, print its URL
 #   explain.sh share [--for <r>] [--ttl <d>] [--list] [--revoke <r|id|all>]
 #   explain.sh list                     pages, exposure state and URL
 #   explain.sh stop                     remove the exposure, keep pages
@@ -21,12 +22,12 @@
 #
 # `open` reads the parent's brief notes on stdin (optional; when stdin is not a
 # TTY it waits up to $EXPLAIN_STDIN_WAIT s, default 3, for the first byte, so an
-# idle inherited stdin does not hang it), adds the topic, the page URL, the
+# idle inherited stdin does not hang it), adds the topic, the page file, the
 # languages (--lang, default en: one article and no switch; en,pt: both
 # articles and the EN / PT switch) and the HTML template from SKILL.md cut
 # down to those languages (unless the notes already carry a template), and
-# opens the fork with `fork.sh open --page-dir <root>/<id>`. The page URL is
-# the last line of its output.
+# opens the fork with `fork.sh open --page-dir <root>/<id>`. The page's file
+# path is the last line of its output. `open` does not call expose.sh.
 #
 # Project: the folder name of the main checkout of the current git
 # repository (the same for every worktree), else the current directory's name
@@ -44,9 +45,9 @@
 #                     fork, session, langs, url)
 # The root is mode 700 and every file this skill writes is private (umask 077).
 #
-# Serving: `expose.sh up --dir <root> --name explain --hide manifest.tsv
-# --hide '*.sha256' --csp <policy>` on every `open` and `serve` (idempotent;
-# it also restores a route the proxy lost). Caddy then serves the root at
+# Serving (opt-in, `serve` only): `expose.sh up --dir <root> --name explain
+# --hide manifest.tsv --hide '*.sha256' --csp <policy>` (idempotent; it also
+# restores a route the proxy lost). Caddy then serves the root at
 # https://explain--<project>.<domain>/ behind the expose login: only regular
 # files, never dotfiles (.ids, .lock, .reindex, .meta), manifests or
 # sidecars, no directory listing, /<n> redirected to /<n>/ with its query,
@@ -58,8 +59,7 @@
 # nosniff: the page is fork-written, so these controls live in the proxy,
 # not in the page. expose.sh is $OPSX_EXPOSE_SH, else ../expose/expose.sh
 # next to this skill, else expose.sh on PATH. Without a configured /expose
-# nothing is served: `open` prints the page's file path with the
-# `install.sh --expose-domain` hint and the fork still opens.
+# `serve` prints the `install.sh --expose-domain` hint and serves nothing.
 #
 # Exit codes: 0 ok, 1 error, 2 usage (e.g. no topic), 3 expose not configured
 # (share only).
@@ -391,7 +391,7 @@ unlock_root() { exec 9>&-; }
 
 # Publish the pages root; sets BASE_URL (no trailing slash) and EXPOSED (1|0).
 # `up` is idempotent for the same name and directory (no second exposure)
-# and restores a route the proxy lost, so it runs on every open and serve.
+# and restores a route the proxy lost. Only `serve` calls it.
 BASE_URL=""; EXPOSED=0
 ensure_exposure() {
   local out rc url
@@ -485,11 +485,7 @@ build_brief() {
   printf -- '- Page %s of project %s\n' "$n" "$PROJECT"
   printf -- '- Page URL: %s\n' "$url"
   printf -- '- Library: %s\n' "$(library_url)"
-  if [ "$EXPOSED" -eq 1 ]; then
-    printf -- '- Served from this machine behind the expose login; nothing else is written or published.\n'
-  else
-    printf -- '- A file on this machine only (expose is not configured, nothing serves it); nothing else is written or published.\n'
-  fi
+  printf -- '- A file on this machine only: nothing serves it and nothing else is written or published. The user opens it in a browser and reloads it after each rewrite (the reload poll only works if they publish it later with /explain serve).\n'
   case "$langs" in
     en,pt) printf -- '- Languages: English and Portuguese on the same page (lang="en" and lang="pt", EN / PT switch, identical labels in both), written together in every page write.\n' ;;
     pt)    printf -- '- Languages: Portuguese only (português) — one <article lang="pt">, no language switch. Write everything, diagrams included, in Portuguese.\n' ;;
@@ -588,7 +584,7 @@ cmd_open() {
   ensure_root
   n=$(alloc_id) || exit 1
   unlock_root
-  ensure_exposure
+  EXPOSED=0; BASE_URL="file://$ROOT"   # open never publishes; see cmd_serve
 
   sess=$(current_session)
   : > "$ROOT/$n/.meta"
@@ -613,9 +609,7 @@ cmd_open() {
   meta_set fork "$fid" "$ROOT/$n/.meta"
   reindex
   printf '%s\n' "$out"
-  if [ "$EXPOSED" -eq 0 ]; then
-    printf '# local only: nothing serves this file; run install.sh --expose-domain <domain> to open it on other devices and share it\n'
-  fi
+  printf '# local only: nothing serves this file; open it in a browser here (explain.sh serve publishes the library behind the /expose login)\n'
   printf '# library: %s\n' "$(library_url)"
   printf 'page %s %s\n' "$n" "$url"
 }

@@ -1,16 +1,16 @@
 # explain-page Specification
 
 ## Purpose
-Turns a topic from the current agent session into a clean, diagrammed, addressable web page written by a full-context fork and served from this machine through `/expose`, so the user can read it on any device, share it with a client, and refine it by talking to the fork.
+Turns a topic from the current agent session into a clean, diagrammed, addressable web page written by a full-context fork as a local file on this machine, so the user can read it in a browser and refine it by talking to the fork. Publishing it through `/expose` (to read it on another device or share it with a client) is opt-in with `/explain serve`.
 
 ## Requirements
 
 ### Requirement: Open an explain fork
-`/explain "<topic>"` SHALL open a fork through `fork.sh open` with a brief containing the topic and a page protocol, passing the fork's page directory, and SHALL print the page URL (`https://explain--<project>.<domain>/<page-id>/`) and the fork line. `--window`, `--vertical`, `--cli` and `--model` SHALL pass through to `fork.sh open`. The fork pane SHALL be the only way to change the page.
+`/explain "<topic>"` SHALL open a fork through `fork.sh open` with a brief containing the topic and a page protocol, passing the fork's page directory, and SHALL print the page's file path (`<root>/<page-id>/index.html`) as its last line and the fork line. `open` SHALL NOT call `expose.sh` or start any server. `--window`, `--vertical`, `--cli` and `--model` SHALL pass through to `fork.sh open`. The fork pane SHALL be the only way to change the page.
 
 #### Scenario: Open
-- **WHEN** the user runs `/explain "how landing works"` with the explain server up
-- **THEN** a fork opens whose `brief.md` contains the topic and a page protocol section, and the output names the page URL and the fork id
+- **WHEN** the user runs `/explain "how landing works"`
+- **THEN** a fork opens whose `brief.md` contains the topic and a page protocol section, the output names the page's file path (last line) and the fork id, and `expose.sh` was not called
 
 #### Scenario: Topic required
 - **WHEN** `/explain` runs without a topic
@@ -28,19 +28,23 @@ Everything after `--` SHALL be the topic of `explain.sh open`, even when it star
 - **THEN** it opens the fork without notes within a few seconds and says that no notes arrived
 
 ### Requirement: Explain server and exposure per project
-The explain skill SHALL publish `${XDG_STATE_HOME:-$HOME/.local/state}/agent-forks/explain/<project>/` once per project through `expose.sh up --dir <root> --name explain --hide manifest.tsv --hide '*.sha256' --csp <policy>`, on every `open` and `serve`, so a lost route is restored. `<project>` SHALL be the main checkout's folder name. The skill SHALL start no server of its own and open no tmux window.
+The explain skill SHALL publish `${XDG_STATE_HOME:-$HOME/.local/state}/agent-forks/explain/<project>/` only when the user runs `/explain serve`, through `expose.sh up --dir <root> --name explain --hide manifest.tsv --hide '*.sha256' --csp <policy>` (idempotent, so a repeated `serve` restores a lost route). `<project>` SHALL be the main checkout's folder name. The skill SHALL start no server of its own and open no tmux window.
 
-#### Scenario: First use starts the server
-- **WHEN** `/explain "x"` runs with nothing exposed for the project
-- **THEN** the fake `expose.sh` was called with `up --dir <root> --name explain`, `--hide manifest.tsv`, `--hide *.sha256` and `--csp`, no tmux window tagged `@opsx_explain` exists, and nothing listens on a port
+#### Scenario: Open publishes nothing
+- **WHEN** `/explain "x"` runs, with or without the root already served
+- **THEN** the fake `expose.sh` was not called, no tmux window tagged `@opsx_explain` exists, nothing listens on a port, and the last output line is the page's file path
+
+#### Scenario: Serve publishes the root
+- **WHEN** `/explain serve` runs
+- **THEN** the fake `expose.sh` was called with `up --dir <root> --name explain`, `--hide manifest.tsv`, `--hide *.sha256` and `--csp`, and the library URL is the last output line
 
 #### Scenario: Reuse
-- **WHEN** `/explain "y"` runs after `/explain "x"`
-- **THEN** `expose.sh up` was called again with the same directory and name, and the new page is served under the same host
+- **WHEN** `/explain serve` runs a second time
+- **THEN** `expose.sh up` was called again with the same directory and name, and no second exposure or window exists
 
 #### Scenario: Expose not configured
-- **WHEN** `expose.sh up` fails with its not-configured message
-- **THEN** the skill prints the page's file path, names `install.sh --expose-domain`, and the fork still opens
+- **WHEN** `/explain serve` runs and `expose.sh up` fails with its not-configured message
+- **THEN** it exits 0, prints the library's file path and names `install.sh --expose-domain`; `/explain "x"` still opens its fork with the page's file path
 
 #### Scenario: Second tmux server
 - **WHEN** `/explain serve` runs from a second tmux server
@@ -48,7 +52,7 @@ The explain skill SHALL publish `${XDG_STATE_HOME:-$HOME/.local/state}/agent-for
 
 #### Scenario: Same project from a worktree
 - **WHEN** `/explain "x"` runs inside a change worktree of project `shop`
-- **THEN** the pages root and the exposure name are those of `shop`, not of the worktree folder
+- **THEN** the pages root is that of `shop`, not of the worktree folder
 
 ### Requirement: Page server sends a Content-Security-Policy
 Pages are written by a fork whose context may hold untrusted text, so the proxy, not the page, SHALL confine them. The explain skill SHALL publish its root with a `--csp` that allows scripts only inline and from the one pinned Mermaid file, styles from `'self'`, inline and `https://fonts.googleapis.com`, fonts from `'self'`, `data:` and `https://fonts.gstatic.com`, with `connect-src 'self'`, `img-src 'self' data:`, `form-action 'none'`, `frame-ancestors 'none'` and no other external source; the proxy adds `Referrer-Policy: no-referrer` and `X-Content-Type-Options: nosniff`.
@@ -128,7 +132,7 @@ On a bilingual page, without a `#<label>` fragment, a language switch SHALL keep
 - **THEN** `P2` of the other language is at the top of the screen at the same offset
 
 ### Requirement: Diagrams and rendering
-Pages SHALL draw diagrams as inline SVG first (a `viewBox`, `role="img"`, an `aria-label`, colours from the page tokens, inside a framed figure), Mermaid second, and an ASCII `<pre>` block last, each carrying a `D<n>` label. Mermaid SHALL be loaded only by pages that contain a Mermaid block, as one exact-version file with a Subresource Integrity hash and `referrerpolicy="no-referrer"`; the template SHALL NOT load it by default. Pages SHALL need no build step and SHALL reload themselves when the served file changes, by polling the file's `Last-Modified` header.
+Pages SHALL draw diagrams as inline SVG first (a `viewBox`, `role="img"`, an `aria-label`, colours from the page tokens, inside a framed figure), Mermaid second, and an ASCII `<pre>` block last, each carrying a `D<n>` label. Mermaid SHALL be loaded only by pages that contain a Mermaid block, as one exact-version file with a Subresource Integrity hash and `referrerpolicy="no-referrer"`; the template SHALL NOT load it by default. Pages SHALL need no build step and SHALL reload themselves, when served, as the served file changes, by polling the file's `Last-Modified` header.
 
 #### Scenario: SVG diagram in the template
 - **WHEN** the page template in `SKILL.md` is read
@@ -165,7 +169,7 @@ The reload poll SHALL also compare an `ETag` that changes with the file's conten
 - **THEN** the fake `expose.sh` was called with `down explain`, and the pages directory is unchanged
 
 ### Requirement: Page protocol in the brief
-The brief of an explain fork SHALL instruct the child to: write the whole page with `fork.sh page` (never by editing project files), use the label scheme and keep labels stable using `manifest.tsv`, draw diagrams as inline SVG first, Mermaid second and ASCII last, write the manifest with every page, confirm the URL and labels in its first reply, and accept edits by label from the user. It SHALL name the page's languages and the design elements the template provides. It SHALL state that the page is served behind the expose login and that nothing else may be written.
+The brief of an explain fork SHALL instruct the child to: write the whole page with `fork.sh page` (never by editing project files), use the label scheme and keep labels stable using `manifest.tsv`, draw diagrams as inline SVG first, Mermaid second and ASCII last, write the manifest with every page, confirm the URL and labels in its first reply, and accept edits by label from the user. It SHALL name the page's languages and the design elements the template provides. It SHALL state that the page is a file on this machine that nothing serves (unless the user runs `/explain serve`) and that nothing else may be written.
 
 #### Scenario: Protocol present
 - **WHEN** an explain fork's `brief.md` is read
