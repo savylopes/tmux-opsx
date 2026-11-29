@@ -1,0 +1,18 @@
+#!/usr/bin/env bash
+# scenario: run-here / Refusal documented
+# level: L1
+# requirement: Here is apply-only; Refuse when a window owns the change
+set -u
+. "$EVAL_ROOT/evals/_lib/runhere.sh"
+[ -f "$SKILL" ] || fail "SKILL.md missing"
+# Is apply-only: --here works only with apply, other actions refused before anything runs
+grep -qiE -- '`?--here`? works only with `?apply`?' "$SKILL" || fail "no 'works only with apply'"
+grep -qiE 'refused.*before (anything|any window|a window)|before anything runs' "$SKILL" || fail "no 'refused before anything runs'"
+need_section
+# Window owner: find first, refuse on exit 0, name close, any status
+has 'opsx-window\.sh find <change>' || fail "find <change> not run"
+has 'exit 0|exits 0' || fail "exit 0 refusal not stated"
+has '/opsx-run <change> close' || fail "close not named"
+has 'any status|whatever' || fail "any-status not stated"
+has 'before anything else|first' || fail "'first' not stated"
+echo ok

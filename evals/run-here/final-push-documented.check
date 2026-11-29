@@ -1,0 +1,13 @@
+#!/usr/bin/env bash
+# scenario: run-here / Final push documented
+# level: L1
+# requirement: Here has no window side effects
+set -u
+. "$EVAL_ROOT/evals/_lib/runhere.sh"
+need_section
+has 'mark' || fail "mark not mentioned"
+printf '%s\n' "$SEC" | grep -iE '\bmark\b' | grep -qiE 'skip|no |not|never' || fail "mark not negated"
+has '@opsx_' || fail "@opsx_* options not mentioned"
+has 'opsx-notify\.sh.* send --status done\|fail finished|send --status done\|fail finished' || fail "send --status done|fail finished call missing"
+has 'one .?finished|one .*push|exactly one' || fail "'one' finished push not stated"
+echo ok

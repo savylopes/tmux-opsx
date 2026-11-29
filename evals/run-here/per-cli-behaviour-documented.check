@@ -1,0 +1,13 @@
+#!/usr/bin/env bash
+# scenario: run-here / Per-CLI behaviour documented
+# level: L1
+# requirement: Here gates run in the foreground
+set -u
+. "$EVAL_ROOT/evals/_lib/runhere.sh"
+need_section
+has 'foreground' || fail "foreground not stated"
+has 'run_in_background: false' || fail "run_in_background: false missing"
+has 'subagent' || fail "subagent missing"
+for c in 'Claude Code' 'Cursor CLI' 'OpenCode' 'Codex CLI' 'Gemini CLI'; do has "$c" || fail "$c not named"; done
+has 'yourself|in this session|in-session' || fail "in-session work not stated for Codex/Gemini"
+echo ok

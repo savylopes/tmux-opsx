@@ -1,0 +1,13 @@
+#!/usr/bin/env bash
+# scenario: run-here / Precondition exception
+# level: L1
+# requirement: Here needs no tmux
+set -u
+. "$EVAL_ROOT/evals/_lib/runhere.sh"
+[ -f "$SKILL" ] || fail "SKILL.md missing"
+line=$(grep -nE '\*\*tmux\.?\*\*' "$SKILL" | head -1)
+[ -n "$line" ] || fail "no tmux precondition line"
+printf '%s\n' "$line" | grep -qi 'never fall back to running the work inline' || fail "inline rule missing in tmux precondition"
+printf '%s\n' "$line" | grep -qF 'apply --here' || fail "tmux precondition does not name apply --here"
+printf '%s\n' "$line" | grep -qiE 'only exception' || fail "'only exception' missing"
+echo ok

@@ -1,0 +1,18 @@
+#!/usr/bin/env bash
+# scenario: run-here / No tmux
+# level: L1
+# requirement: Window lookup helper
+set -u
+. "$EVAL_ROOT/evals/_lib/runhere.sh"
+[ -x "$WINDOW" ] || fail "opsx-window.sh missing"
+bin="$EVAL_TMP/bin"; mkdir -p "$bin"
+# PATH with the basics the script needs but no tmux
+for c in bash env sh awk sed tr grep cat basename dirname mktemp readlink head tail sort date id uname cut printf git; do
+  p=$(command -v "$c" 2>/dev/null) && [ -x "$p" ] && ln -sf "$p" "$bin/$c"
+done
+[ ! -e "$bin/tmux" ] || fail "tmux leaked into test PATH"
+out=$(cd "$EVAL_TMP" && env -u TMUX -u TMUX_PANE PATH="$bin" "$bin/bash" "$WINDOW" find demo 2>"$EVAL_TMP/err"); rc=$?
+echo "out=[$out] rc=$rc err=$(cat "$EVAL_TMP/err")"
+[ "$rc" = 1 ] || fail "expected exit 1, got $rc"
+[ -z "$out" ] || fail "expected no output"
+echo ok

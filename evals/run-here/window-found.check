@@ -1,0 +1,15 @@
+#!/usr/bin/env bash
+# scenario: run-here / Window found
+# level: L2
+# requirement: Window lookup helper
+set -u
+. "$EVAL_ROOT/evals/_lib/runhere.sh"
+setup_tmux
+T new-session -d -s shop -n demo -c "$PROJ" 'exec sleep 86400' || { echo "cannot start tmux"; exit 77; }
+id=$(T list-windows -t shop -F '#{window_id}' | head -1)
+T set-option -w -t "$id" @opsx_change demo
+run_outside "$EVAL_TMP/o" "$WINDOW" find demo
+echo "out=[$OUT] rc=$RC err=$(cat "$EVAL_TMP/o.err")"
+[ "$RC" = 0 ] || fail "expected exit 0, got $RC"
+[ "$OUT" = "$id" ] || fail "expected id $id, got '$OUT'"
+echo ok
