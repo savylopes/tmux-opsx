@@ -7,6 +7,7 @@ set -u
 ob_setup
 read -r w p < <(typed_win pr-42 line)
 ask_pr "$p" "main or develop?" --option main --option develop
+ob_open_question 1
 listener_up
 ob_complete 1 "ANSWER $N: use develop but squash first"
 wait_typed pr-42 15 || fail "nothing was typed"

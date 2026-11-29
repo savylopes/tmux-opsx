@@ -7,6 +7,7 @@ set -u
 ob_setup
 read -r w p < <(typed_win pr-42 line)
 ask_pr "$p" "main or develop?" --option main --option develop
+ob_open_question 1
 listener_up
 jq -n --arg a "ANSWER $N: use$(printf '\033')[31m develop$(printf '\001')$(printf '\177')" '{status:"completed",answer:$a}' > "$FO/deliveries/$(ob_field 1 delivery)"
 wait_typed pr-42 15 || fail "nothing was typed (the sanitized text should still be typed)"

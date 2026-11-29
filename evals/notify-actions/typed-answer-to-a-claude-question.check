@@ -12,6 +12,7 @@ keys=$(bash "$NOTIFY_SH" menu-keys 3); echo "menu-keys 3: [$keys]"
 [ -n "$keys" ] || { echo "menu-keys knows no sequence for the typed-answer entry; the refusal path applies"; exit 77; }
 ask_claude "$p" "$q" false sqlite postgres
 ob_wait_msgs 1 10 || fail "no relay message"; N=$(ob_nonce 1); [ -n "$N" ] || fail "no nonce"
+ob_open_question 1
 listener_up
 ob_complete 1 "ANSWER $N: neither, stop here"
 wait_typed fix-x 15 || fail "nothing reached the pane"

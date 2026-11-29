@@ -106,3 +106,8 @@ listener_up() { start_listener "${1:-40}"; sleep 1.5; }
 FOUR=$'\n'
 # typed_is <name> <expected-text-without-newline> : exactly one typed line with that text
 typed_is() { local f="$EVAL_TMP/typed.$1"; [ "$(cat "$f")" = "$2" ] && [ "$(wc -l < "$f")" -eq 1 ]; }
+# ob_open_question <n>: the relay agent's question for push <n> is open in OpenBot (GET /pending)
+ob_open_question() {
+  local q; q=$(ob_event "${1:-1}")
+  jq -n --arg q "$q" '{prompts:[{requestId:"req-1",requiresOpenBot:false,questions:[{id:"q1",header:"opsx",question:$q,options:[{label:"main"},{label:"develop"}]}]}],approvals:[],browserTakeovers:[]}' > "$FO/pending.json"
+}
