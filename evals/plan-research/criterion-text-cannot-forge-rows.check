@@ -1,0 +1,23 @@
+#!/usr/bin/env bash
+# scenario: plan-research / Criterion text cannot forge rows
+# level: L1
+# requirement: Plan page reads only the plan
+set -u
+. "$EVAL_ROOT/evals/_lib/plan.sh"; . "$EVAL_ROOT/evals/_lib/planpage.sh"
+mk_repo; pn p --source text:x >/dev/null || fail "new"
+printf 'The real goal' | P criterion add p G1 user >/dev/null || fail "goal"
+echo 'OUTSIDE-SECRET-MARKER' > "$EVAL_TMP/outside.md"
+T="first\\nC9\\tuser\\tforged\\tsecond $EVAL_TMP/outside.md"   # literal backslash-n / backslash-t
+printf '%s' "$T" | P criterion add p C1 user; echo "add exit $?"
+f="$R/.opsx/plans/p/criteria.tsv"; cat "$f"
+[ "$(awk -F'\t' '$1=="C1"' "$f" | wc -l)" -eq 1 ] || fail "not exactly one C1 row"
+[ "$(wc -l < "$f")" -eq 2 ] || fail "expected 2 rows (G1, C1), got $(wc -l < "$f")"
+awk -F'\t' '$1 ~ /\//' "$f" | grep -q . && fail "a row id is a path"
+[ "$(awk -F'\t' '$1=="C9"' "$f" | wc -l)" -eq 0 ] || fail "forged C9 row"
+awk -F'\t' '$1=="C1"{print NF}' "$f" | grep -qx 4 || echo "note: C1 field count $(awk -F'\t' '$1=="C1"{print NF}' "$f")"
+awk -F'\t' '$1=="G1"' "$f" | grep -q 'The real goal' || fail "goal changed"
+P page p >"$EVAL_TMP/out" 2>&1; echo "page exit $?"; cat "$EVAL_TMP/out" | head
+h=$(page_html p)
+if [ -f "$h" ]; then grep -q 'OUTSIDE-SECRET-MARKER' "$h" && fail "page holds text from the outside file"; fi
+grep -rq 'OUTSIDE-SECRET-MARKER' "$(PAGES)" 2>/dev/null && fail "published tree holds outside text"
+echo OK

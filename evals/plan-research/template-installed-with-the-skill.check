@@ -1,0 +1,15 @@
+#!/usr/bin/env bash
+# scenario: plan-research / Template installed with the skill
+# level: L2
+# requirement: Plan page uses explain's design
+set -u
+. "$EVAL_ROOT/evals/_lib/plan.sh"
+. "$EVAL_ROOT/evals/_lib/install.sh"
+run_install >"$EVAL_TMP/inst.log" 2>&1 || { tail -20 "$EVAL_TMP/inst.log"; fail "install exit $?"; }
+for d in .claude/skills .cursor/skills .agents/skills .codex/skills .config/opencode/skills .gemini/skills; do
+  f="$HOME/$d/opsx-plan/page-template.md"
+  [ -f "$f" ] || fail "missing $f"
+  grep -q '<!-- explain-page-template -->' "$f" || fail "no template marker in $f"
+  echo "ok $d"
+done
+echo OK

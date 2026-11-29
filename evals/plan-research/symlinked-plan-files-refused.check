@@ -1,0 +1,29 @@
+#!/usr/bin/env bash
+# scenario: plan-research / Symlinked plan files refused
+# level: L1
+# requirement: Plan files are never symlinks
+set -u
+. "$EVAL_ROOT/evals/_lib/plan.sh"; . "$EVAL_ROOT/evals/_lib/planpage.sh"
+mk_repo; pn p --source text:x >/dev/null || fail "new"
+printf 'Goal' | P criterion add p G1 user >/dev/null || fail "goal"
+PD="$R/.opsx/plans/p"
+for what in notes answers criteria.tsv; do
+  rm -rf "$EVAL_TMP/out-$what"
+  if [ "$what" = criteria.tsv ]; then
+    cp "$PD/criteria.tsv" "$EVAL_TMP/saved.tsv"
+    printf 'C1\tuser\tLEAKED-%s\n' "$what" > "$EVAL_TMP/target-$what"
+    rm -f "$PD/criteria.tsv"; ln -s "$EVAL_TMP/target-$what" "$PD/criteria.tsv"
+  else
+    mkdir -p "$EVAL_TMP/target-$what"; echo "LEAKED-$what" > "$EVAL_TMP/target-$what/summary.md"
+    rm -rf "$PD/$what"; ln -s "$EVAL_TMP/target-$what" "$PD/$what"
+  fi
+  rm -rf "$(PAGES)"
+  out=$(P page p 2>&1); rc=$?
+  echo "[$what] exit $rc: $out" | head -5
+  [ $rc -ne 0 ] || fail "$what: page exited 0 with a symlink"
+  printf '%s' "$out" | grep -qi 'symlink' || fail "$what: message does not name the symlink"
+  grep -rq "LEAKED-$what" "$(PAGES)" 2>/dev/null && fail "$what: content behind the link was published"
+  rm -f "$PD/$what"
+  if [ "$what" = criteria.tsv ]; then cp "$EVAL_TMP/saved.tsv" "$PD/criteria.tsv"; else mkdir -p "$PD/$what"; fi
+done
+echo OK

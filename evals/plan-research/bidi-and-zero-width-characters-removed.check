@@ -1,0 +1,19 @@
+#!/usr/bin/env bash
+# scenario: plan-research / Bidi and zero-width characters removed
+# level: L1
+# requirement: Plan page strips invisible characters
+set -u
+. "$EVAL_ROOT/evals/_lib/plan.sh"; . "$EVAL_ROOT/evals/_lib/planpage.sh"
+mk_repo; pn p --source text:x >/dev/null || fail "new"
+printf 'Goal' | P criterion add p G1 user >/dev/null || fail "goal"
+CH=$(printf 'AAA\xe2\x80\xaeBBB\xe2\x80\x8bCCC\xe2\x81\xa6\xe2\x81\xa7\xe2\x81\xa8\xe2\x81\xa9DDD')
+printf '%s' "$CH" | P criterion add p C1 user >/dev/null || fail "criterion add"
+printf 'NOTE1%sNOTE2' "$(printf '\xe2\x80\xae\xe2\x80\x8b\xe2\x81\xa6\xe2\x81\xa9')" | P note p risks >/dev/null || fail "note"
+P page p >"$EVAL_TMP/out" 2>&1; rc=$?; cat "$EVAL_TMP/out"; [ $rc -eq 0 ] || fail "page exit $rc"
+h=$(page_html p); [ -f "$h" ] || fail "no page"
+for cp in '\xe2\x80\xae' '\xe2\x80\x8b' '\xe2\x81\xa6' '\xe2\x81\xa7' '\xe2\x81\xa8' '\xe2\x81\xa9'; do
+  LC_ALL=C grep -q "$(printf "$cp")" "$h" && fail "page still holds $cp"
+done
+grep -q 'AAABBBCCCDDD' "$h" || fail "criterion text not shown without the characters"
+grep -q 'NOTE1NOTE2' "$h" || fail "note text not shown without the characters"
+echo OK
