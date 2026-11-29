@@ -18,7 +18,8 @@ See proposal.md for the motivation. The pieces this change builds on:
 - `skills/fork/fork.sh`:
   - `open --window --write` opens a writable child agent in a new tmux window, as a native fork of the conversation on Claude Code and OpenCode and from a summary brief elsewhere;
   - `native` says which of the two `open` will do.
-- `skills/explain/explain.sh`, which publishes a per-project pages directory with `skills/expose/expose.sh up --dir <dir> --name explain --hide … --csp …`, and prints the file path with a `# local only` note when `/expose` is not configured.
+- `skills/explain/SKILL.md`, whose `<!-- explain-page-template -->` block is the page design, and the `EXPLAIN_CSP` policy of `skills/explain/explain.sh`.
+- `skills/expose/expose.sh up --dir <dir> --name <name> --hide … --csp …`, which publishes a static directory behind the expose login.
 
 ## Goals / Non-Goals
 
@@ -152,7 +153,7 @@ A plan can take many turns: two checkpoints, an approval per spike and many suba
   - A spike shows its verdict and isolation, and links to its `result.md`. That copy is rendered as an escaped page `spikes/<id>.html` inside the published folder; `exec.log`, which holds the command output, is never published.
 - **All plan text is untrusted.** Every value is HTML-escaped, attribute values included. A note is rendered as a small Markdown subset (paragraphs, `-` lists, `` `code` ``, `**bold**`) after escaping. No link or attribute is built from plan text. The only script on the page is the design's own (see the next point). The page carries its own `Content-Security-Policy` meta tag, and the proxy sets the same policy.
 
-- **`/explain`'s design, one source of truth** (a user requirement added later). `plan-page.py` reads the `<!-- explain-page-template -->` block of `skills/explain/SKILL.md`, which sits next to the skill in the repository and in every installed skill folder. It takes the fonts `<link>` (Red Hat Display, Text and Mono), the `<style>` and the trailing `<script>` unchanged:
+- **`/explain`'s design, one source of truth** (a user requirement added later). `plan-page.py` reads the `<!-- explain-page-template -->` block of `skills/explain/SKILL.md`. In the repository it reads that file next to the skill. `install.sh` copies the block into every installed `opsx-plan` folder as `page-template.md`, whether or not `/explain` is installed, so `--skip-explain` cannot take the design away: the page is always written in explain's style. `plan.sh` uses `page-template.md` first, then `../explain/SKILL.md`. It takes the fonts `<link>` (Red Hat Display, Text and Mono), the `<style>` and the trailing `<script>` unchanged:
   - the `<style>` holds the light and dark tokens (`--accent`, `--warn`, `--bad`, `--ok` and their `-soft` variants), the 880 px rail and the 68 ch `.prose` column, `header.hero`, `.key`, `.tscroll` with `.pill`, `.callout`, `dl.terms`, the footer and the `data-label` margin labels;
   - the `<script>` handles click-to-copy of a label and the reload on a changed `ETag`, polled with `HEAD`.
 
@@ -166,7 +167,8 @@ A plan can take many turns: two checkpoints, an approval per spike and many suba
     - the footer names the sources.
   - The CSP is explain's `EXPLAIN_CSP` without the Mermaid file, which a plan page never loads. It allows inline scripts, `connect-src 'self'` for the reload poll, and styles and fonts from `fonts.googleapis.com` and `fonts.gstatic.com` only. `plan-page.py csp` prints it, and `plan.sh` passes that string to `expose.sh`.
   - Escaping is what keeps inline scripts safe here. Plan text is always escaped, so a plan cannot add a script; the tests check that the page holds exactly the template's one script.
-  - Without explain's `SKILL.md`, for example after `install.sh --skip-explain`, `page` refuses and names `/explain`.
+  - With neither file (a hand-made copy of `skills/opsx-plan/` outside the repository, not an install), `page` refuses and says to reinstall `/opsx-plan`. There is no fallback design: an off-style page would be the drift this decision rules out.
+  - The CSP stays a copy in `plan-page.py`, checked by a test against `EXPLAIN_CSP`, so `/explain`'s files are not changed by this change.
   - **Alternative:** copy the CSS into `plan-page.py`. Rejected: the two designs would drift. A test compares the page's `<style>` with the template's and the CSP with `EXPLAIN_CSP`.
 - **Layout.** Light and dark come from the tokens. The rail and the explain media queries make the page read on a phone.
 - **Clean rebuild.** The plan's folder is written whole into a temporary sibling directory and swapped in with `mv`, and the old folder is removed. A file that the current state no longer produces (a spike that was removed, an older layout) does not survive. The index of plans is rebuilt from each published folder's own `.meta`, never from one checkout's `.opsx/plans/`, because worktrees of a project share the pages directory. A render never removes another plan's folder.
@@ -174,14 +176,23 @@ A plan can take many turns: two checkpoints, an approval per spike and many suba
 - **Why:** a page built from state cannot drift from it, and escaping in one renderer is easier to check than agent-written HTML.
 - **Alternative:** a fork writes the page, as `/explain` does (its design is reused, its fork is not). Rejected: the page would be agent-written HTML carrying untrusted text, and it would cost a subagent per render.
 
-### D14. Published like `/explain`'s pages
+### D14. Published through `/expose`
 The pages directory is `${XDG_STATE_HOME:-~/.local/state}/tmux-opsx/plans/<project>/`, mode 700. `<project>` is computed like `expose.sh`'s default project: the main checkout's folder name.
 - This folder exists only to be published, so neither the work tree nor `.opsx/plans/` is ever exposed.
-- Each render runs `expose.sh up --dir <pages dir> --name plans --project <project> --hide '*.sha256' --csp <explain's policy without Mermaid>`. It mirrors `/explain`, which hides its sidecars the same way; a plan page has no `manifest.tsv` to hide. The command is idempotent, so the directory is exposed once, and it restores a route the proxy lost. The page URL is `https://plans--<project>.<domain>/<plan>/` and the index is at `/`.
+- Each render runs `expose.sh up --dir <pages dir> --name plans --project <project> --hide '*.sha256' --csp <explain's policy without Mermaid>`. The plan page's publishing is its own: it does not depend on how `/explain` publishes. The command is idempotent, so the directory is exposed once, and it restores a route the proxy lost. The page URL is `https://plans--<project>.<domain>/<plan>/` and the index is at `/`.
 - Dotfiles (`.meta`) are never served, and the `*.sha256` ETag sidecars are hidden.
-- `expose.sh` is `$OPSX_EXPOSE_SH` when that is set (and then nothing else), else `../expose/expose.sh` next to the skill, else `expose.sh` on `PATH`, as in `explain.sh`.
+- `expose.sh` is `$OPSX_EXPOSE_SH` when that is set (and then nothing else), else `../expose/expose.sh` next to the skill, else `expose.sh` on `PATH`.
 - When `expose.sh` is missing or exits 3 (no domain), the page is still written, and `page` prints its file path with `# local only`. On any other failure it prints the path and the reason.
-- The page never holds a secret it was not given. It shows only plan state and notes, never the environment or exec output, and the skill's note rules forbid secrets as `/explain`'s do.
+- The page never holds a secret it was not given. It shows only plan state and notes, never the environment or exec output, and the skill's note rules forbid secrets.
+- The pages folder is keyed by the main checkout's folder name and the plan name only. A plan of the same name rendered from another worktree of the project, or from another repository whose folder has the same name, replaces the page. Each page's `.meta` records its checkout (dotfiles are not served), and `page` prints a `# note:` line when it replaces another checkout's page. Keying by a hash of the checkout would change every URL; the collision is documented instead.
+- A linked run that cannot be read does not stop the render. The page marks it `run unreadable` and leaves it out of the budget count, and `page` prints `# run unreadable: <run>`. `budget`, `fits` and `status` stay strict, so the budget gate never counts a run it cannot read as free.
+
+### D15. The page reads only the plan
+The plan folder may be planted (a repository that commits `.opsx/plans/<name>/`), and criteria come from tickets, so every file name and id is untrusted.
+- User text never passes through `awk -v`, which decodes `\n` and `\t` and could forge `criteria.tsv` rows; `plan.sh` passes such values through `ENVIRON`.
+- `conformance_lines` drops a row whose id is not `G1` or `C<n>`. `plan-page.py` checks every criterion id, note key, answer file name, evidence key, run id and spike id against its pattern (`fullmatch`) before it opens anything for it, and never joins a path from plan text.
+- Every `plan.sh` command refuses a plan whose folder holds a symlink down to depth 2 (`find -type l`), which also stops writes through a planted link. `plan-page.py` opens the plan folder, `notes/`, `answers/` and each spike folder with `O_DIRECTORY|O_NOFOLLOW` and each file relative to that descriptor with `O_NOFOLLOW`, so no component is followed.
+- Zero-width and bidi format characters are removed with the control characters, so plan text cannot make one id or verdict look like another.
 
 ## Risks / Trade-offs
 

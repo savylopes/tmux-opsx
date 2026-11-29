@@ -274,10 +274,11 @@ ensure_gitignore() {
   printf '.opsx/plans/\n' >> "$gi"
 }
 
-meta_get() { awk -F= -v k="$2" '$1 == k { sub(/^[^=]*=/, ""); print; exit }' "$1/meta"; }
+meta_get() { K=$2 awk -F= '$1 == ENVIRON["K"] { sub(/^[^=]*=/, ""); print; exit }' "$1/meta"; }
 meta_set() {
   local f=$1/meta k=$2 v=$3
-  awk -F= -v k="$k" -v v="$v" 'BEGIN{d=0} $1 == k { print k "=" v; d=1; next } { print } END { if (!d) print k "=" v }' \
+  # Values reach awk through ENVIRON: -v would decode backslash escapes.
+  K=$k V=$v awk -F= 'BEGIN{d=0; k=ENVIRON["K"]; v=ENVIRON["V"]} $1 == k { print k "=" v; d=1; next } { print } END { if (!d) print k "=" v }' \
     "$f" > "$f.tmp" && mv "$f.tmp" "$f"
 }
 
@@ -307,6 +308,19 @@ plan_dir() {
   safe_dir "$ROOT/.opsx"; safe_dir "$ROOT/.opsx/plans"; safe_dir "$ROOT/.opsx/plans/$n"
   [ -f "$ROOT/.opsx/plans/$n/meta" ] || fail "no plan '$n' in $ROOT/.opsx/plans/."
   PD=$ROOT/.opsx/plans/$n
+  plan_no_links "$PD"
+  [ ! -L "$ROOT/.opsx/plans/$n.md" ] || die "$ROOT/.opsx/plans/$n.md is a symlink; refusing to use the plan."
+}
+
+# plan_no_links <plan dir>: refuse a plan with a symlink among its files and
+# folders (meta, the .tsv files, notes/, answers/, spikes/ and what they hold:
+# depth 2). plan.sh makes none; a planted one could make the page read, or a
+# command write, a file outside the plan. Spike folders are checked at depth 2
+# only: what an exec leaves inside them is read without following links.
+plan_no_links() {
+  local l
+  l=$(find "$1" -mindepth 1 -maxdepth 2 -type l -print -quit 2>/dev/null) || die "cannot list $1."
+  [ -z "$l" ] || die "$l is a symlink; refusing to use the plan (remove the link)."
 }
 
 check_item() { [[ $1 =~ $ITEM_RE ]] || die "invalid item id '$1' (use [A-Za-z0-9-], 1-20 characters)."; }
@@ -427,13 +441,23 @@ cmd_open() {
 
 # compute_budget: sets B_BUDGET B_USED B_LEFT for $PD.
 B_BUDGET=0; B_USED=0; B_LEFT=0
+# BUDGET_LENIENT=1 (page only): a run whose status cannot be read is listed in
+# B_BAD and left out of the sum instead of stopping the command.
+BUDGET_LENIENT=0; B_BAD=()
 compute_budget() {
   local used=0 run out n s d
-  B_BUDGET=$(meta_get "$PD" budget)
+  B_BUDGET=$(meta_get "$PD" budget); B_BAD=()
   while IFS= read -r run; do
     [ -n "$run" ] || continue
-    [ -x "$QS" ] || [ -f "$QS" ] || die "questions.sh not found ($QS); install /opsx-answer, /opsx-challenge, /opsx-settle."
-    out=$(bash "$QS" status "$run" --repo "$ROOT") || die "questions.sh status $run failed."
+    if [ "$BUDGET_LENIENT" -eq 1 ]; then
+      if ! [[ $run =~ $RUN_RE ]] || ! { [ -x "$QS" ] || [ -f "$QS" ]; } || ! run_readable "$run" \
+         || ! out=$(bash "$QS" status "$run" --repo "$ROOT" 2>/dev/null); then
+        B_BAD+=("$run"); continue
+      fi
+    else
+      [ -x "$QS" ] || [ -f "$QS" ] || die "questions.sh not found ($QS); install /opsx-answer, /opsx-challenge, /opsx-settle."
+      out=$(bash "$QS" status "$run" --repo "$ROOT") || die "questions.sh status $run failed."
+    fi
     n=$(printf '%s\n' "$out" | awk '{ for (i = 1; i <= NF; i++) if ($i ~ /^subagents=[0-9]+$/) { sub(/^subagents=/, "", $i); t += $i } } END { print t + 0 }')
     used=$((used + n))
   done < "$PD/runs"
@@ -469,7 +493,8 @@ cmd_budget() {
 # `out`, else `-`.
 conformance_lines() {
   awk -F'\t' '
-    FILENAME == ARGV[1] { if ($1 != "" && !($1 in txt)) { n++; ord[n] = $1 }; txt[$1] = $3; next }
+    # A row whose id is not G1 or C<n> (a planted or broken file) is dropped.
+    FILENAME == ARGV[1] { if ($1 !~ /^(G1|C[1-9][0-9]?[0-9]?[0-9]?)$/) next; if (!($1 in txt)) { n++; ord[n] = $1 }; txt[$1] = $3; next }
     FILENAME == ARGV[2] {
       if (!($1 in txt)) next
       if (!index("," items[$1] ",", "," $2 ",")) items[$1] = items[$1] (items[$1] == "" ? "" : ",") $2
@@ -504,6 +529,14 @@ conformance_lines() {
 }
 
 is_accepted() { grep -qxF "$1" "$PD/accepted"; }
+
+# run_readable <run>: the run's folder and its meta and questions.tsv are real
+# (no symlink) and present.
+run_readable() {
+  local d=$ROOT/.opsx/questions/$1
+  [ ! -L "$ROOT/.opsx/questions" ] && [ -d "$d" ] && [ ! -L "$d" ] \
+    && [ -f "$d/meta" ] && [ ! -L "$d/meta" ] && [ -f "$d/questions.tsv" ] && [ ! -L "$d/questions.tsv" ]
+}
 
 cmd_status() {
   split_args "$@"; set -- "${ARGS[@]+"${ARGS[@]}"}"
@@ -653,11 +686,13 @@ cmd_criterion() {
   text=$(tr '\n' ' ' < "$TMPF" | tr -s ' ' | sed -E 's/^ //; s/ $//')
   [ "${#text}" -le 2000 ] || text=${text:0:2000}
   # A criterion added again replaces its text (the order stays).
-  awk -F'\t' -v c="$2" -v s="${src:0:200}" -v t="$text" 'BEGIN{OFS="\t"} $1 == c { print c, s, t; d = 1; next } { print } END { if (!d) print c, s, t }' \
+  # The text and source reach awk through ENVIRON, never -v (which turns a
+  # literal \n or \t into a newline or tab and could forge criteria rows).
+  C=$2 S=${src:0:200} T=$text awk -F'\t' 'BEGIN{OFS="\t"; c=ENVIRON["C"]; s=ENVIRON["S"]; t=ENVIRON["T"]} $1 == c { print c, s, t; d = 1; next } { print } END { if (!d) print c, s, t }' \
     "$PD/criteria.tsv" > "$PD/criteria.tsv.tmp" && mv "$PD/criteria.tsv.tmp" "$PD/criteria.tsv"
 }
 
-have_crit() { awk -F'\t' -v c="$1" '$1 == c { f = 1 } END { exit !f }' "$PD/criteria.tsv"; }
+have_crit() { C=$1 awk -F'\t' '$1 == ENVIRON["C"] { f = 1 } END { exit !f }' "$PD/criteria.tsv"; }
 
 cmd_cover() {
   split_args "$@"; set -- "${ARGS[@]+"${ARGS[@]}"}"
@@ -758,7 +793,7 @@ recover_env_var() {
   while [ "$pid" -gt 1 ] && [ "$i" -lt 30 ]; do
     if [ -r "/proc/$pid/environ" ]; then
       val=$({ tr '\0' '\n' < "/proc/$pid/environ"; } 2>/dev/null \
-            | awk -v n="$name" 'index($0, n "=") == 1 { print substr($0, length(n) + 2); exit }')
+            | N=$name awk 'BEGIN { n = ENVIRON["N"] } index($0, n "=") == 1 { print substr($0, length(n) + 2); exit }')
       if [ -n "$val" ]; then printf '%s' "$val"; return 0; fi
     fi
     pid=$(ps -o ppid= -p "$pid" 2>/dev/null | tr -d ' ')
@@ -783,7 +818,7 @@ need_tmux() {
 # plan_window <plan>: the window id tagged for this plan and checkout, or empty.
 plan_window() {
   tmux list-windows -a -F "#{window_id}	#{@opsx_plan}	#{@opsx_plan_repo}" 2>/dev/null \
-    | awk -F'\t' -v n="$1" -v r="$ROOT" '$2 == n && $3 == r { print $1; exit }'
+    | N=$1 R=$ROOT awk -F'\t' '$2 == ENVIRON["N"] && $3 == ENVIRON["R"] { print $1; exit }'
 }
 
 find_fork() {
@@ -848,8 +883,17 @@ cmd_window() {
 NOTE_RE='^(summary|scope-in|scope-out|risks|G1|C[1-9][0-9]{0,3}|[0-9]{8}-[0-9]{6}-[a-z0-9]{4}:Q[1-9][0-9]{0,3}|spike:[A-Za-z0-9-]{1,20})$'
 QKEY_RE='^([0-9]{8}-[0-9]{6}-[a-z0-9]{4}):Q[1-9][0-9]{0,3}$'
 # The page design is /explain's: plan-page.py reads the template block of
-# explain's SKILL.md (one source of truth) next to this skill.
-PAGE_TEMPLATE=$HERE/../explain/SKILL.md
+# explain's SKILL.md (one source of truth). install.sh copies that file into
+# this skill's folder as page-template.md, with or without /explain, so the
+# page keeps explain's design wherever /opsx-plan is installed; a run from the
+# repository uses ../explain/SKILL.md.
+page_template() {
+  local f
+  for f in "$HERE/page-template.md" "$HERE/../explain/SKILL.md"; do
+    if [ -f "$f" ] && [ ! -L "$f" ]; then printf '%s' "$f"; return 0; fi
+  done
+  return 1
+}
 
 cmd_note() {
   split_args "$@"; set -- "${ARGS[@]+"${ARGS[@]}"}"
@@ -874,6 +918,8 @@ cmd_evidence() {
   [ -n "$path" ] && [ -n "$excerpt" ] || die "evidence: a path and an excerpt are required."
   plan_dir "$1"
   grep -qxF "$run" "$PD/runs" || die "run $run is not linked to plan $1 (plan.sh link first)."
+  run_readable "$run" && cut -f1 "$ROOT/.opsx/questions/$run/questions.tsv" | grep -qxF "${2#*:}" \
+    || die "no question ${2#*:} in run $run."
   bash "$QS" cite --repo "$ROOT" -- "$3" "$4" "$5" >/dev/null 2>&1 || rc=$?
   [ "$rc" -eq 0 ] || fail "evidence not recorded: questions.sh cite refused it (exit $rc)."
   [ ! -L "$PD/evidence.tsv" ] || die "$PD/evidence.tsv is a symlink."
@@ -903,25 +949,37 @@ cmd_page() {
   plan_dir "$name"
   command -v python3 >/dev/null 2>&1 || die "python3 is required to render the plan page."
   [ -f "$HERE/plan-page.py" ] || die "plan-page.py not found next to plan.sh."
-  [ -f "$PAGE_TEMPLATE" ] || die "the plan page uses /explain's page template ($PAGE_TEMPLATE); install /explain (install.sh without --skip-explain)."
+  local tpl
+  tpl=$(page_template) || die "the plan page template is missing: neither $HERE/page-template.md nor $HERE/../explain/SKILL.md; reinstall /opsx-plan (install.sh copies explain's template into it)."
   local csp proj m
   csp=$(python3 -I "$HERE/plan-page.py" csp) || die "plan-page.py csp failed."
   m=$(main_checkout "$ROOT"); [ -n "$m" ] || m=$ROOT
   proj=$(basename -- "$m")
+  # A linked run that cannot be read is shown as unreadable, not fatal.
+  BUDGET_LENIENT=1
   compute_budget
   SCRATCH=$(mktemp -d 2>/dev/null || mktemp -d -t opsxpage) || die "could not create a temp directory."
-  local data=$SCRATCH run
+  local data=$SCRATCH run bad x
   conformance_lines > "$data/conformance.tsv"
   printf 'budget=%s\nused=%s\nleft=%s\n' "$B_BUDGET" "$B_USED" "$B_LEFT" > "$data/budget"
   if ready_check > "$data/ready.b"; then printf 'ready\n' > "$data/ready"; else printf 'not ready\n' > "$data/ready"; fi
   cat "$data/ready.b" >> "$data/ready"
+  : > "$data/unreadable"
   while IFS= read -r run; do
     [[ $run =~ $RUN_RE ]] || continue
-    safe_dir "$ROOT/.opsx/questions/$run"
-    bash "$QS" status "$run" --repo "$ROOT" > "$data/$run.status" 2>/dev/null || die "questions.sh status $run failed."
-    [ ! -L "$ROOT/.opsx/questions/$run/questions.tsv" ] && cp "$ROOT/.opsx/questions/$run/questions.tsv" "$data/$run.questions.tsv" 2>/dev/null || true
-    awk -F= '$1 == "mode" { sub(/^[^=]*=/, ""); print; exit }' "$ROOT/.opsx/questions/$run/meta" > "$data/$run.mode" 2>/dev/null || true
+    bad=0
+    for x in "${B_BAD[@]+"${B_BAD[@]}"}"; do [ "$x" != "$run" ] || bad=1; done
+    if [ "$bad" -eq 0 ] && run_readable "$run" \
+       && bash "$QS" status "$run" --repo "$ROOT" > "$data/$run.status" 2>/dev/null; then
+      cp "$ROOT/.opsx/questions/$run/questions.tsv" "$data/$run.questions.tsv" 2>/dev/null || true
+      awk -F= '$1 == "mode" { sub(/^[^=]*=/, ""); print; exit }' "$ROOT/.opsx/questions/$run/meta" > "$data/$run.mode" 2>/dev/null || true
+    else
+      rm -f "$data/$run.status"
+      printf '%s\n' "$run" >> "$data/unreadable"
+      printf '# run unreadable: %s (questions.sh status failed or its files are missing or symlinked); the page marks it and leaves it out of the budget\n' "$run"
+    fi
   done < "$PD/runs"
+  printf '%s\n' "$ROOT" > "$data/checkout"
 
   local pr new old
   pr=$(pages_root)
@@ -929,8 +987,15 @@ cmd_page() {
   safe_dir "$pr"; chmod 700 "$pr" 2>/dev/null || true
   ( umask 077; : >> "$pr/.lock" ) && exec 9>>"$pr/.lock" || die "cannot open $pr/.lock"
   if command -v flock >/dev/null 2>&1; then flock -w 60 9 || die "another render holds $pr/.lock"; fi
+  # The pages folder is keyed by the main checkout's folder name and the plan
+  # name: a plan of the same name rendered from another checkout (a worktree,
+  # or another repository with the same folder name) is replaced. Say so.
+  x=$(awk -F= '$1 == "checkout" { sub(/^[^=]*=/, ""); print; exit }' "$pr/$name/.meta" 2>/dev/null || true)
+  if [ -n "$x" ] && [ "$x" != "$ROOT" ]; then
+    printf '# note: this replaces the page of plan %s rendered from another checkout (%s); pages are keyed by project folder name and plan name only\n' "$name" "$(one_line "$x")"
+  fi
   new=$(mktemp -d "$pr/.$name.new.XXXXXX") || die "cannot create a directory in $pr"
-  if ! (umask 077; python3 -I "$HERE/plan-page.py" render --plan-dir "$PD" --data "$data" --out "$new" --name "$name" --template "$PAGE_TEMPLATE"); then
+  if ! (umask 077; python3 -I "$HERE/plan-page.py" render --plan-dir "$PD" --data "$data" --out "$new" --name "$name" --template "$tpl"); then
     rm -rf -- "$new"; die "plan-page.py could not render plan $name."
   fi
   chmod 700 "$new"
@@ -943,7 +1008,7 @@ cmd_page() {
   [ -z "$old" ] || rm -rf -- "$old"
   # Leftovers of an earlier render that died half-way.
   rm -rf -- "$pr/.$name.new."* "$pr/.$name.old."* 2>/dev/null || true
-  (umask 077; python3 -I "$HERE/plan-page.py" index --root "$pr" --template "$PAGE_TEMPLATE" --project "$proj") || die "plan-page.py could not rebuild the index of $pr."
+  (umask 077; python3 -I "$HERE/plan-page.py" index --root "$pr" --template "$tpl" --project "$proj") || die "plan-page.py could not rebuild the index of $pr."
   exec 9>&-
 
   local file=$pr/$name/index.html out rc url
@@ -993,9 +1058,9 @@ spike_dir() {
   [ -f "$PD/spikes/$2/spike.meta" ] || die "no spike '$2' in plan $1."
   SD=$PD/spikes/$2
 }
-spike_get() { awk -F= -v k="$1" '$1 == k { sub(/^[^=]*=/, ""); print; exit }' "$SD/spike.meta"; }
+spike_get() { K=$1 awk -F= '$1 == ENVIRON["K"] { sub(/^[^=]*=/, ""); print; exit }' "$SD/spike.meta"; }
 spike_set() {
-  awk -F= -v k="$1" -v v="$2" 'BEGIN{d=0} $1 == k { print k "=" v; d=1; next } { print } END { if (!d) print k "=" v }' \
+  K=$1 V=$2 awk -F= 'BEGIN{d=0; k=ENVIRON["K"]; v=ENVIRON["V"]} $1 == k { print k "=" v; d=1; next } { print } END { if (!d) print k "=" v }' \
     "$SD/spike.meta" > "$SD/spike.meta.tmp" && mv "$SD/spike.meta.tmp" "$SD/spike.meta"
 }
 

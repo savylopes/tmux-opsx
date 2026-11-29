@@ -820,6 +820,7 @@ run_install(){
 }
 out=$(run_install); rc=$?
 ok "Install: plan.sh executable in every skill folder" '[ $rc -eq 0 ] && [ -x "$IH/.claude/skills/opsx-plan/plan.sh" ] && [ -x "$IH/.claude/skills/opsx-plan/spike-guard.sh" ] && [ -x "$IH/.claude/skills/opsx-plan/spike-sandbox.py" ] && [ -f "$IH/.claude/skills/opsx-plan/plan-page.py" ] && [ -f "$IH/.config/opencode/skills/opsx-plan/plan-page.py" ] && [ -f "$IH/.claude/skills/opsx-plan/SKILL.md" ] && [ "$(n_p_dirs)" -eq 6 ]'
+ok "Install: page-template.md (explain's template block) in every opsx-plan folder" 'for d in "${SKILL_DIRS[@]}"; do f=$IH/$d/opsx-plan/page-template.md; head -n1 "$f" | grep -qx "<!-- explain-page-template -->" && grep -q "^<style>" "$f" && grep -q "location.reload" "$f" || exit 1; done'
 ok "Install: verify reports plan files without warnings" 'printf "%s" "$out" | grep -q "plan.sh and spike-guard.sh parse" && ! printf "%s" "$out" | grep -E "missing|not executable|failed to parse" | grep -qE "opsx-plan|spike"'
 CA=$IH/.claude/agents/opsx-spike.md
 ok "Installed for Claude and Cursor: guard path and model from models.conf" 'fm "$CA" | grep -qxF "          command: '"'"'test \"\$(bash $IH/.claude/skills/opsx-plan/spike-guard.sh)\" = allow || exit 2'"'"'" && fm "$CA" | grep -qx "model: sonnet" && [ -f "$IH/.cursor/agents/opsx-spike.md" ]'
@@ -914,7 +915,95 @@ ecsp=$(bash -c 'eval "$(grep -E "^(MERMAID_URL|FONT_CSS_HOST|FONT_HOST|EXPLAIN_C
 ok "Page CSP is explain's EXPLAIN_CSP without the Mermaid file" '[ -n "$ecsp" ] && [ "$(python3 -I "$REPO/skills/opsx-plan/plan-page.py" csp)" = "$ecsp" ]'
 mkdir -p "$SP/notpl/opsx-plan"; cp "$P" "$REPO/skills/opsx-plan/plan-page.py" "$SP/notpl/opsx-plan/"
 err=$(cd "$R8" && OPSX_EXPOSE_SH="$SP/missing-expose.sh" "$SP/notpl/opsx-plan/plan.sh" page p 2>&1); rc=$?
-ok "Page without /explain's template: refused, naming /explain" '[ $rc -ne 0 ] && printf "%s" "$err" | grep -q "install /explain"'
+ok "Page with no template at all (neither page-template.md nor ../explain): refused, naming the reinstall" '[ $rc -ne 0 ] && printf "%s" "$err" | grep -q "reinstall /opsx-plan"'
+# R-F1: wherever /opsx-plan is installed the page has explain's design, --skip-explain included.
+IH=$SP/ihome; rm -rf "$IH"; mkdir -p "$IH"
+out=$(run_install --skip-explain); rc=$?
+IPL=$IH/.claude/skills/opsx-plan
+ok "Install --skip-explain: no explain folder, page-template.md in every opsx-plan folder, verify clean" '[ $rc -eq 0 ] && [ ! -e "$IH/.claude/skills/explain" ] && for d in "${SKILL_DIRS[@]}"; do [ -f "$IH/$d/opsx-plan/page-template.md" ] || exit 1; done && ! printf "%s" "$out" | grep -q "missing: .*page-template" && ! printf "%s" "$out" | grep -q "refuses without it"'
+out=$(cd "$R8" && OPSX_EXPOSE_SH="$SP/missing-expose.sh" "$IPL/plan.sh" page p 2>&1); rc=$?
+istyle=$(awk '/^<style>/{s=1} s{print} /^<\/style>/{exit}' "$PR8/p/index.html")
+ok "Page without explain installed (install.sh --skip-explain): still written, with explain's style, fonts link and reload script" '[ $rc -eq 0 ] && [ -f "$PR8/p/index.html" ] && [ -n "$istyle" ] && [ "$istyle" = "$estyle" ] && grep -q "location.reload()" "$PR8/p/index.html" && grep -qF "$(printf "%s\n" "$EXT" | grep "<link rel=\"stylesheet\"")" "$PR8/p/index.html"'
+rm -rf "$IH"
+
+# S-F1: criterion text and source stay one TSV field (no awk -v escape decoding).
+mkdir -p "$SP/secret"; printf 'TOP SECRET\n' > "$SP/secret/leak.md"
+here "$P" new s1 --source text:s1 >/dev/null
+printf 'Goal of s1\n' | here "$P" criterion add s1 G1 conversation
+printf 'c\n' | here "$P" criterion add s1 C1 "conversation\\n$SP/secret/leak\\tx\\ty"
+printf 'crit a\\n../../../../../secret/leak\\tsrc\\tinjected\\nG1\\tx\\tforged goal\n' | here "$P" criterion add s1 C2 conversation
+CT=$R8/.opsx/plans/s1/criteria.tsv
+ok "Criterion text with literal \\n and \\t: one row per criterion, no forged id, goal unchanged" '[ "$(wc -l < "$CT")" -eq 3 ] && [ "$(cut -f1 "$CT" | paste -sd" " -)" = "G1 C1 C2" ] && [ "$(awk -F"\t" "\$1==\"G1\"{print \$3}" "$CT")" = "Goal of s1" ] && ! grep -q "^/" "$CT" && ! grep -q "^\.\./" "$CT" && grep -qF "crit a\\n../../../../../secret/leak\\tsrc" "$CT"'
+mkdir -p "$R8/.opsx/plans/s1/notes"
+here "$P" page s1 >/dev/null 2>&1; rc=$?
+ok "Escape repro: page renders, no file outside the plan is read" '[ $rc -eq 0 ] && ! grep -rq "TOP SECRET" "$PR8/s1"'
+# Planted rows (a hand-edited or committed criteria.tsv): ids are checked on read too.
+printf '%s/secret/leak\tx\tplanted abs\n../../../../../../secret/leak\tx\tplanted rel\nC3 \tx\tspace\n' "$SP" >> "$CT"
+c1=$(cd "$R8" && "$P" conformance s1)
+here "$P" page s1 >/dev/null 2>&1; rc=$?
+ok "Planted criterion ids: dropped by conformance and the page, no secret read" '[ $rc -eq 0 ] && ! printf "%s" "$c1" | grep -q planted && ! grep -rq "TOP SECRET" "$PR8/s1" && ! grep -q "planted" "$PR8/s1/index.html"'
+# plan-page.py on its own: conformance ids and note keys are checked before any path is built.
+mkdir -p "$SP/pp/plan/notes" "$SP/pp/data" "$SP/pp/out"; : > "$SP/pp/plan/meta"
+printf '%s/secret/leak\tcovered\t0\t-\t-\tabs\n../../secret/leak\tcovered\t0\t-\t-\trel\nG1\tmissing\t0\t-\t-\tgoal\n' "$SP" > "$SP/pp/data/conformance.tsv"
+printf '../../secret/leak\n' > "$SP/pp/plan/accepted"
+python3 -I "$REPO/skills/opsx-plan/plan-page.py" render --plan-dir "$SP/pp/plan" --data "$SP/pp/data" --out "$SP/pp/out" --name pp --template "$REPO/skills/explain/SKILL.md"; rc=$?
+ok "plan-page.py: an absolute or relative criterion id from conformance.tsv is skipped, never opened" '[ $rc -eq 0 ] && ! grep -q "TOP SECRET" "$SP/pp/out/index.html" && ! grep -q ">abs<\|>rel<" "$SP/pp/out/index.html"'
+
+# S-F2: symlinked plan files and folders are refused (plan.sh) and never followed (plan-page.py).
+mkdir -p "$SP/elsewhere/n" "$SP/elsewhere/a"
+printf 'NOTESECRET\n' > "$SP/elsewhere/n/summary.md"; printf 'ANSSECRET\n' > "$SP/elsewhere/a/X1.md"; printf 'FILESECRET\tx\ty\n' > "$SP/elsewhere/crit"
+here "$P" new s2 --source text:s2 >/dev/null
+printf 'Goal of s2\n' | here "$P" criterion add s2 G1 conversation
+S2=$R8/.opsx/plans/s2
+for what in notes answers criteria.tsv cover.tsv scope.tsv; do
+  cp -a "$S2" "$SP/s2.bak"
+  rm -rf "${S2:?}/$what"
+  case $what in notes) ln -s "$SP/elsewhere/n" "$S2/notes" ;; answers) ln -s "$SP/elsewhere/a" "$S2/answers" ;; *) ln -s "$SP/elsewhere/crit" "$S2/$what" ;; esac
+  err=$(here "$P" page s2 2>&1); rc=$?
+  ok "Symlinked plan $what refused by plan.sh page, nothing published from it" '[ $rc -ne 0 ] && printf "%s" "$err" | grep -q "symlink" && ! grep -rqE "NOTESECRET|ANSSECRET|FILESECRET" "$PR8" 2>/dev/null'
+  rm -rf "$S2"; mv "$SP/s2.bak" "$S2"
+done
+ln -s "$SP/elsewhere/crit" "$S2/plain-link"
+(cd "$R8" && "$P" status s2 >/dev/null 2>&1); rc=$?
+ok "Any symlink in the plan folder makes every command refuse (status)" '[ $rc -ne 0 ]'
+rm -f "$S2/plain-link"
+rm -rf "$SP/pp/plan/notes"; ln -s "$SP/elsewhere/n" "$SP/pp/plan/notes"; ln -s "$SP/elsewhere/a" "$SP/pp/plan/answers"
+mkdir -p "$SP/pp/plan/spikes"; ln -s "$SP/elsewhere" "$SP/pp/plan/spikes/S1"
+printf 'G1\tmissing\t0\t-\t-\tgoal\n' > "$SP/pp/data/conformance.tsv"
+python3 -I "$REPO/skills/opsx-plan/plan-page.py" render --plan-dir "$SP/pp/plan" --data "$SP/pp/data" --out "$SP/pp/out" --name pp --template "$REPO/skills/explain/SKILL.md"; rc=$?
+ok "plan-page.py: symlinked notes/, answers/ and spike folders are not followed" '[ $rc -eq 0 ] && ! grep -qE "NOTESECRET|ANSSECRET" "$SP/pp/out/index.html"'
+rm -f "$SP/pp/plan/notes" "$SP/pp/plan/answers"; mkdir -p "$SP/pp/plan/notes"
+# S-F4: invisible format characters cannot spoof ids or verdicts.
+printf 'G1\tmissing\t0\t-\t-\tgoal \xe2\x80\xaeevil\xe2\x80\xac \xe2\x80\x8bzw \xe2\x81\xa6iso\xe2\x81\xa9\n' > "$SP/pp/data/conformance.tsv"
+printf 'note \xe2\x80\xaereversed\n' > "$SP/pp/plan/notes/summary.md"
+python3 -I "$REPO/skills/opsx-plan/plan-page.py" render --plan-dir "$SP/pp/plan" --data "$SP/pp/data" --out "$SP/pp/out" --name pp --template "$REPO/skills/explain/SKILL.md"; rc=$?
+ok "Bidi overrides, isolates and zero-width characters are removed from the page" '[ $rc -eq 0 ] && grep -q "goal evil zw iso" "$SP/pp/out/index.html" && grep -q "note reversed" "$SP/pp/out/index.html" && ! grep -qP "[\x{200B}-\x{200F}\x{202A}-\x{202E}\x{2066}-\x{2069}]" "$SP/pp/out/index.html"'
+
+# R-F2: a linked run that cannot be read is marked on the page, not fatal.
+here "$P" new u --source text:u >/dev/null
+printf 'Goal of u\n' | here "$P" criterion add u G1 conversation
+printf 'Q1\topen\ttext\tWhat breaks?\n' > "$SP/qu.tsv"
+RUNU=$(cd "$R8" && "$Q" run new settle --questions-file "$SP/qu.tsv" --rounds 1)
+(cd "$R8" && "$P" link u "$RUNU" && "$P" link u "$RUN8")
+mv "$R8/.opsx/questions/$RUNU/meta" "$SP/runu.meta"
+out=$(here "$P" page u 2>&1); rc=$?
+ok "Failing linked run: page still rendered, run marked unreadable, other run still shown" '[ $rc -eq 0 ] && printf "%s" "$out" | grep -q "^# run unreadable: $RUNU" && grep -q "Run unreadable" "$PR8/u/index.html" && grep -q ">run unreadable</span>" "$PR8/u/index.html" && grep -q "Use streams" "$PR8/u/index.html" && ! grep -q "What breaks" "$PR8/u/index.html"'
+(cd "$R8" && "$P" budget u >/dev/null 2>&1); rc=$?
+ok "Failing linked run: budget stays strict (non-zero)" '[ $rc -ne 0 ]'
+mv "$SP/runu.meta" "$R8/.opsx/questions/$RUNU/meta"
+mv "$R8/.opsx/questions/$RUNU" "$SP/runu.dir"; ln -s "$SP/runu.dir" "$R8/.opsx/questions/$RUNU"
+out=$(here "$P" page u 2>&1); rc=$?
+ok "Symlinked linked run folder: marked unreadable, page rendered" '[ $rc -eq 0 ] && printf "%s" "$out" | grep -q "^# run unreadable: $RUNU" && ! grep -q "What breaks" "$PR8/u/index.html"'
+rm -f "$R8/.opsx/questions/$RUNU"; mv "$SP/runu.dir" "$R8/.opsx/questions/$RUNU"
+
+# R-F6: evidence for a question the run does not have is refused.
+(cd "$R8" && "$P" evidence p "$RUN8:Q9" README.md 1 'hello' >/dev/null 2>&1); rc=$?
+ok "Evidence for an unknown question id refused, not recorded" '[ $rc -ne 0 ] && ! grep -q ":Q9" "$R8/.opsx/plans/p/evidence.tsv"'
+# R-F4: the page records its checkout and says when it replaces another checkout's page.
+ok "Page .meta records the checkout (not published: a dotfile)" 'grep -qx "checkout=$R8" "$PR8/u/.meta"'
+sed -i "s|^checkout=.*|checkout=/elsewhere/shop|" "$PR8/u/.meta"
+out=$(here "$P" page u 2>&1); rc=$?
+ok "Page of the same plan name from another checkout: replaced with a visible note" '[ $rc -eq 0 ] && printf "%s" "$out" | grep -q "^# note: this replaces the page of plan u rendered from another checkout (/elsewhere/shop)"'
 ok "Page never shows exec output (exec.log is not published)" '! grep -rq "=== exec" "$PR8/p"'
 
 # Clean rebuild.

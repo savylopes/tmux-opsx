@@ -84,7 +84,7 @@
 #                                   -> ~/.gemini/agents/opsx-researcher.md (read and web tools only)
 #   8g. /opsx-plan unless --skip-plan:
 #                                   -> ~/.claude/skills/opsx-plan/  (and the other five skill
-#                                      dirs; plan.sh, plan-page.py, spike-guard.sh, spike-sandbox.py; plans live in each repo's
+#                                      dirs; plan.sh, plan-page.py, spike-guard.sh, spike-sandbox.py, page-template.md (explain's page template, copied even with --skip-explain); plans live in each repo's
 #                                      git-ignored .opsx/plans/, spike worktrees in
 #                                      ~/.local/state/tmux-opsx/spikes/, plan pages in ~/.local/state/tmux-opsx/plans/, never touched here)
 #      + ops-spike (one approved proof of concept per spike, model: claude.spike)
@@ -3362,13 +3362,24 @@ else
   for f in $PLAN_SKILL_FILES; do
     [ -f "$SRC/skills/opsx-plan/$f" ] || die "missing $SRC/skills/opsx-plan/$f — run this script from the repo checkout"
   done
+  # The plan page uses /explain's design from one source: the
+  # explain-page-template block of skills/explain/SKILL.md, copied into every
+  # opsx-plan folder as page-template.md (with or without --skip-explain).
+  PLAN_TPL=$(mktemp) || die "cannot create a temp file"
+  awk '/<!-- explain-page-template -->/ { a = 1; print; next } a && !i && /^```html$/ { i = 1; print; next } i { print; if (/^```$/) exit }' \
+    "$SRC/skills/explain/SKILL.md" > "$PLAN_TPL" 2>/dev/null || true
+  if ! grep -q '^<style>' "$PLAN_TPL" || ! grep -q 'location.reload' "$PLAN_TPL" || [ "$(tail -n1 "$PLAN_TPL")" != '```' ]; then
+    rm -f "$PLAN_TPL"; die "no explain-page-template block in $SRC/skills/explain/SKILL.md — run this script from the repo checkout"
+  fi
   while IFS= read -r qroot; do
     for f in $PLAN_SKILL_FILES; do install_file "$SRC/skills/opsx-plan/$f" "$qroot/opsx-plan/$f"; done
+    install_file "$PLAN_TPL" "$qroot/opsx-plan/page-template.md"
+    chmod 644 "$qroot/opsx-plan/page-template.md" 2>/dev/null || true
     chmod +x "$qroot/opsx-plan/plan.sh" "$qroot/opsx-plan/spike-guard.sh" "$qroot/opsx-plan/spike-sandbox.py" || die "cannot chmod +x $qroot/opsx-plan/plan.sh"
     ok "/opsx-plan -> $(tilde "$qroot/opsx-plan") ($(tilde "$qroot"))"
   done < <(questions_skill_roots)
+  rm -f "$PLAN_TPL"
   [ "$SKIP_QUESTIONS" -eq 0 ] || warn "/opsx-plan uses questions.sh and ops-researcher, which --skip-questions left out"
-  [ "$SKIP_EXPLAIN" -eq 0 ] || warn "/opsx-plan's plan page uses /explain's page template, which --skip-explain left out (plan.sh page refuses without it)"
   note "plans go to <repo>/.opsx/plans/ (git-ignored), plan pages to ~/.local/state/tmux-opsx/plans/ (published through /expose when configured); spikes run in ~/.local/state/tmux-opsx/spikes/ after your approval"
 fi
 info ""
@@ -3739,7 +3750,7 @@ if [ "$SKIP_QUESTIONS" -eq 0 ]; then
 fi
 if [ "$SKIP_PLAN" -eq 0 ]; then
   while IFS= read -r qroot; do
-    for f in $PLAN_SKILL_FILES; do
+    for f in $PLAN_SKILL_FILES page-template.md; do
       if [ -f "$qroot/opsx-plan/$f" ]; then ok "$(tilde "$qroot/opsx-plan/$f")"; else warn "missing: $qroot/opsx-plan/$f"; FAIL=1; fi
     done
     if [ ! -x "$qroot/opsx-plan/plan.sh" ] || [ ! -x "$qroot/opsx-plan/spike-guard.sh" ]; then

@@ -554,7 +554,7 @@ The page SHALL show:
 - **THEN** the page holds the criterion's status, the run's question with its state, the note, the evidence and a link to the spike's result page inside the published folder
 
 ### Requirement: Plan page notes and evidence
-The page SHALL take its prose from plan files. `plan.sh note <plan> <key>` SHALL save the text on stdin (sanitized like `answer`) as `notes/<key>.md`. The keys are `summary`, `scope-in`, `scope-out`, `risks`, a criterion id, `<run>:<qid>` and `spike:<id>`; any other key SHALL exit 2. `plan.sh evidence <plan> <run>:<qid> <path> <line> <excerpt>` SHALL record the evidence only when `questions.sh cite` accepts it, and SHALL exit non-zero otherwise.
+The page SHALL take its prose from plan files. `plan.sh note <plan> <key>` SHALL save the text on stdin (sanitized like `answer`) as `notes/<key>.md`. The keys are `summary`, `scope-in`, `scope-out`, `risks`, a criterion id, `<run>:<qid>` and `spike:<id>`; any other key SHALL exit 2. `plan.sh evidence <plan> <run>:<qid> <path> <line> <excerpt>` SHALL record the evidence only when the run is linked, holds `<qid>` and `questions.sh cite` accepts it, and SHALL exit non-zero otherwise.
 
 #### Scenario: Evidence must cite
 - **WHEN** `plan.sh evidence` runs once with an excerpt that is in the file and once with one that is not
@@ -567,12 +567,47 @@ Every piece of plan text on the page SHALL be HTML-escaped, in text and in attri
 - **WHEN** a criterion, a note, a question and an accept reason hold `<script>`, `"><img src=x onerror=…>` and `</textarea>`
 - **THEN** the page holds one `<script` (the design's own), no `<script>alert`, no `<img` or `<textarea`, and shows the text as `&lt;script&gt;`
 
+### Requirement: Plan page strips invisible characters
+Control characters and invisible format characters (zero-width, bidi embeddings, overrides and isolates) SHALL be removed from plan text before it is shown, so plan text cannot make one id or verdict look like another.
+
+#### Scenario: Bidi and zero-width characters removed
+- **WHEN** a criterion text and a note hold U+202E, U+200B and U+2066 … U+2069
+- **THEN** the page holds the text without them
+
 ### Requirement: Plan page uses explain's design
-The plan page and the index of plans SHALL use `/explain`'s page design from one source of truth: the `<!-- explain-page-template -->` block of `skills/explain/SKILL.md`. The page SHALL take its fonts `<link>`, its `<style>` and its trailing reload script unchanged. Without that template, `plan.sh page` SHALL refuse and name `/explain`.
+The plan page and the index of plans SHALL use `/explain`'s page design from one source of truth: the `<!-- explain-page-template -->` block of `skills/explain/SKILL.md`. The page SHALL take its fonts `<link>`, its `<style>` and its trailing reload script unchanged.
+
+#### Scenario: Template installed with the skill
+- **WHEN** `install.sh` runs
+- **THEN** every installed `opsx-plan` folder holds `page-template.md` with the `<!-- explain-page-template -->` block
+
+### Requirement: Plan page always in explain's design
+`install.sh` SHALL copy the template block into every installed `opsx-plan` folder as `page-template.md`, also with `--skip-explain`, so the page is always written in explain's design wherever `/opsx-plan` is installed. `plan.sh page` SHALL use `page-template.md` next to it, else `../explain/SKILL.md`.
 
 #### Scenario: Page without explain's template
-- **WHEN** `plan.sh page p` runs from a copy of the skill that has no `../explain/SKILL.md`
-- **THEN** it exits non-zero and its message names `/explain`
+- **WHEN** `install.sh --skip-explain` installed the skills and `plan.sh page p` runs from the installed `opsx-plan` folder
+- **THEN** it exits 0, the page is written, and its `<style>` block, fonts link and reload script are the template's
+
+### Requirement: Plan page reads only the plan
+The page SHALL be built only from files inside the plan's folder and the linked runs. Text given to `criterion add` SHALL stay one field of its `criteria.tsv` row: a literal `\n` or `\t` in it SHALL NOT start a new row or field. A criterion id, note key, answer file name or evidence key SHALL be checked against its id pattern before any file is opened for it, also when it comes from a file.
+
+#### Scenario: Criterion text cannot forge rows
+- **WHEN** `criterion add p C1` gets a source and a text holding a literal `\n`, `\t` and an absolute path to a `.md` file outside the plan, and `plan.sh page p` runs
+- **THEN** `criteria.tsv` has one row for `C1`, no row whose id is a path, the goal is unchanged, and the page holds nothing from that file
+
+### Requirement: Plan files are never symlinks
+Every `plan.sh` command SHALL refuse a plan whose folder holds a symlink (its files, `notes/`, `answers/`, `spikes/` and what they hold). The renderer SHALL open no plan file or folder through a symlink.
+
+#### Scenario: Symlinked plan files refused
+- **WHEN** `notes`, `answers` or `criteria.tsv` in the plan's folder is a symlink to a place outside it and `plan.sh page p` runs
+- **THEN** it exits non-zero naming the symlink, and nothing behind the link is published
+
+### Requirement: Plan page with an unreadable run
+A linked run that cannot be read (its `questions.sh status` fails, or its folder or files are missing or symlinked) SHALL NOT stop `plan.sh page`. The page SHALL mark that run `run unreadable`, leave it out of the budget count and say the count is incomplete, and `page` SHALL print `# run unreadable: <run>`. `plan.sh budget` and `plan.sh status` SHALL still fail on it. The skill SHALL say what to do when `page` reports an unreadable run or exits non-zero.
+
+#### Scenario: Failing linked run
+- **WHEN** a plan links two runs, the `meta` of one is removed, and `plan.sh page p` runs
+- **THEN** it exits 0, prints `# run unreadable: <run>`, the page marks that run `run unreadable` and still shows the other run's questions
 
 ### Requirement: Plan page built from explain's elements
 The page SHALL be built from the template's elements: `header.hero`, `.key` cards, `.tscroll` tables with `.pill` states, `.callout` variants, `dl.terms`, a footer naming the sources, and `data-label` labels. It SHALL follow light and dark mode and set a viewport for phones.

@@ -23,6 +23,9 @@ Research everything about a task that the repository, the specs, the tickets, th
 - `--rounds` defaults to 2: the cap on derived rounds (follow-ups the validated answers raise).
 - `--max-spikes` defaults to 3: the cap on spikes.
 - `--continue` reopens an existing plan, adds `--budget` (default 40) to its budget and researches only the items that were not covered.
+- A second `/opsx-plan` for the same plan selects its live window instead of opening another one.
+- `--continue` also selects the live window when there is one, and `--continue` opens a new window when the old one is gone.
+- Nothing is typed into a pane: with `--continue` and a live window you print the command to type there.
 - `--here` runs the plan inline in this conversation instead of its own window. It needs no tmux.
 - `--name <plan>` is internal: the brief of a plan window passes it so the window's agent uses the name its window was opened for.
 
@@ -254,14 +257,14 @@ End with:
 
 - **Sections**, always in this order: goal and scope, acceptance criteria (`covered`, `partial`, `missing`, `accepted`, `out-of-scope`), open questions (state, answer, cited evidence), decisions (verdict, evidence), spikes (verdict, isolation, a link to the result), found out of scope, asked of the user (with the user's answers), not covered, budget.
 - **Prose comes from notes**, written to a scratch file and passed on stdin: `"$PL" note '<plan>' <key> < <file>`. Keys: `summary`, `scope-in`, `scope-out`, `risks`, a criterion id (`G1`, `C<n>`), `<run>:<qid>` (the validated answer to a question, or the case for a decision) and `spike:<id>`. Write the answer note for each item once it is validated. A small Markdown subset is rendered: paragraphs, `-` lists, `` `code` ``, `**bold**`.
-- **Design**: `/explain`'s, from one source: the page takes the fonts, the `<style>` and the reload script of the `<!-- explain-page-template -->` block in `/explain`'s `SKILL.md`.
+- **Design**: `/explain`'s, from one source: the page takes the fonts, the `<style>` and the reload script of the `<!-- explain-page-template -->` block of `/explain`'s `SKILL.md`, which `install.sh` copies into this skill's folder as `page-template.md` (with `--skip-explain` too), so the page always has explain's design.
   - The hero holds the plan name and the goal, followed by key cards for the status, criteria met, open residue, budget and spikes.
   - Pill tables show the criteria and the decision verdicts; callouts show the residue, what blocks the proposal and partial isolation.
   - The CSP is explain's, without Mermaid.
-  - `page` needs `/explain` installed next to this skill.
 - **Evidence** is recorded per question or decision only when it cites: `"$PL" evidence '<plan>' '<run>:<qid>' '<path>' '<line>' '<excerpt>'` runs `questions.sh cite` and refuses evidence that does not match.
 - **Never put secrets in a note**: no keys, tokens, passwords, cookies, connection strings or environment values, not even partly. Name the setting instead. The page may be shared beyond the user. Exec output is never published.
 - **Where it goes**: `${XDG_STATE_HOME:-~/.local/state}/tmux-opsx/plans/<project>/<plan>/`, a folder made only for publishing, exposed once through `/expose` as `plans`: `https://plans--<project>.<domain>/<plan>/`, with the index of plans at `/`. `page` prints that URL as its last line. Without a configured `/expose` it prints `# local only` and the page's file path: show that path.
+- **When something fails**: a linked run that cannot be read (its `questions.sh status` fails, or its files are missing or symlinked) does not stop the page. The page marks that run `run unreadable` and leaves it out of the budget, and `page` prints `# run unreadable: <run>`. Tell the user which run it is and go on; `"$PL" budget` and `"$PL" status` still fail on it until it is fixed or the user drops it. A `# note: this replaces the page of plan …` line means a plan of the same name from another checkout had that page. When `page` itself exits non-zero, the page was not updated: show its message, say the plan file is still the record, and go on without retrying it in a loop. A plan that holds a symlink is refused by every command: tell the user to remove the link.
 
 ## Write only on command
 
