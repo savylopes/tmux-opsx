@@ -1,0 +1,14 @@
+#!/usr/bin/env bash
+# scenario: run-here / No window calls
+# level: L1
+# requirement: Here runs in the calling session
+set -u
+. "$EVAL_ROOT/evals/_lib/runhere.sh"
+need_section
+has 'calling session' || fail "calling session not mentioned"
+has 'itself' || fail "'itself' (runs the steps itself) not stated"
+has 'ensure' || fail "ensure not mentioned"
+has '\bsend\b' || fail "send not mentioned"
+has '/goal' || fail "/goal not mentioned"
+has 'not call|does \*\*not\*\* call|never call|no .?/goal' || fail "negation not found"
+echo ok

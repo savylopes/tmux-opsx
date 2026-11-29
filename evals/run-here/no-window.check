@@ -1,0 +1,27 @@
+#!/usr/bin/env bash
+# scenario: run-here / No window
+# level: L2
+# requirement: Window lookup helper
+set -u
+. "$EVAL_ROOT/evals/_lib/runhere.sh"
+setup_tmux
+# (a) project session exists but has no tagged window
+T new-session -d -s shop -n other -c "$PROJ" 'exec sleep 86400' || { echo "cannot start tmux"; exit 77; }
+before=$(T list-sessions -F '#{session_name}' | sort | tr '\n' ,)
+nwin=$(T list-windows -a | wc -l)
+run_outside "$EVAL_TMP/o" "$WINDOW" find demo
+echo "(a) out=[$OUT] rc=$RC"
+[ "$RC" = 1 ] || fail "(a) expected exit 1, got $RC"
+[ -z "$OUT" ] || fail "(a) expected no output, got '$OUT'"
+[ "$(T list-sessions -F '#{session_name}' | sort | tr '\n' ,)" = "$before" ] || fail "(a) session list changed"
+[ "$(T list-windows -a | wc -l)" = "$nwin" ] || fail "(a) window count changed"
+# (b) no project session at all: must not create one
+T kill-server 2>/dev/null; rm -rf "$TSOCK_DIR/tmux-"* 2>/dev/null
+T new-session -d -s unrelated 'exec sleep 86400'
+run_outside "$EVAL_TMP/o2" "$WINDOW" find demo
+echo "(b) out=[$OUT] rc=$RC"
+[ "$RC" = 1 ] || fail "(b) expected exit 1, got $RC"
+[ -z "$OUT" ] || fail "(b) expected no output, got '$OUT'"
+sess=$(T list-sessions -F '#{session_name}' | tr '\n' ,)
+[ "$sess" = "unrelated," ] || fail "(b) sessions changed: $sess"
+echo ok

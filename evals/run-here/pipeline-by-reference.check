@@ -1,0 +1,12 @@
+#!/usr/bin/env bash
+# scenario: run-here / Pipeline by reference
+# level: L1
+# requirement: Here runs the same pipeline
+set -u
+. "$EVAL_ROOT/evals/_lib/runhere.sh"
+need_section
+has '\bapply\b.*template|template.*\bapply\b' || fail "apply template not referenced"
+has 'validate.*template|template.*validate' || fail "validate template not referenced"
+printf '%s\n' "$SEC" | tr '\n' ' ' | grep -qiE 'ops-applier.*ops-eval.*ops-reviewer.*ops-security.*ops-qa' || fail "gate order not named"
+has 'plain .*apply --here.*ops-applier only|ops-applier only' || fail "plain apply --here = ops-applier only not stated"
+echo ok

@@ -1,0 +1,22 @@
+#!/usr/bin/env bash
+# scenario: run-here / Cost note
+# level: L1
+# requirement: Here context cost documented
+set -u
+. "$EVAL_ROOT/evals/_lib/runhere.sh"
+need_section
+for f in "$SKILL" "$README"; do
+  [ -f "$f" ] || fail "$f missing"
+  grep -qF -- '--here' "$f" || fail "$f lacks --here"
+done
+chk() { # file text-pattern label
+  grep -qiE -- "$2" "$1" || fail "$1: $3 not found"; }
+for f in "$SKILL" "$README"; do
+  txt=$(grep -iE -- '--here' "$f" | tr '\n' ' ')
+  chk "$f" 'busy' "busy session"
+  chk "$f" 'grows? the conversation|conversation grows|grows this conversation' "context growth"
+  chk "$f" 'window.*(recommend|prefer)|(recommend|prefer).*window' "window recommendation"
+  chk "$f" '/goal' "/goal by hand"
+  chk "$f" 'long .?--validate|long `--validate` runs' "long --validate runs"
+done
+echo ok

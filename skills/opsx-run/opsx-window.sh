@@ -18,6 +18,9 @@
 #   opsx-window.sh mark   <change>|. <busy|done|fail|idle|ask> [--if-busy]   # title badge + status color
 #                         (+ a push via opsx-notify.sh when notify is configured;
 #                         `.` = the calling pane's window, see mark_self)
+#   opsx-window.sh find   <change>                     # print the change window's id (exit 0), else exit 1
+#                         (read-only: caller's session, else the project session;
+#                         no window, no session or no tmux -> no output, exit 1)
 #   opsx-window.sh list                                # last column: remembered <agent>=<model> pairs
 #   opsx-window.sh preview-start <change> --cwd <dir> --script <file>
 #   opsx-window.sh preview-find  <change>
@@ -927,6 +930,17 @@ find_change_window_quiet() {
   fi
   [ -n "$sess" ] || return 0
   find_window "$sess" "$1" 2>/dev/null
+}
+
+# find <change>: read-only lookup for `/opsx-run <change> apply --here`.
+# Prints the window id and exits 0; prints nothing and exits 1 when there is
+# no such window, no project session or no tmux. Never creates anything.
+cmd_find() {
+  local change=${1:-} id
+  [ -n "$change" ] || exit 1
+  id=$(find_change_window_quiet "$change")
+  [ -n "$id" ] || exit 1
+  printf '%s\n' "$id"
 }
 
 # CLI of window $1 from its @opsx_agent_cli tag; else $2; else detect-cli.
@@ -1898,6 +1912,7 @@ case "${1:-}" in
   detect-cli)   shift; cmd_detect_cli "$@" ;;
   detect-model) shift; cmd_detect_model "$@" ;;
   models)       shift; cmd_models "$@" ;;
+  find)         shift; cmd_find "$@" ;;
   list)         shift; cmd_list "$@" ;;
   preview-start) shift; cmd_preview_start "$@" ;;
   preview-find)  shift; cmd_preview_find "$@" ;;
@@ -1907,5 +1922,5 @@ case "${1:-}" in
   ""|-h|--help)
     awk 'NR>1 && /^#/ { sub(/^# ?/,""); print; next } NR>1 { exit }' "$0"
     ;;
-  *) die "unknown subcommand: $1 (expected ensure|send|close|status|mark|detect-cli|detect-model|models|list|preview-start|preview-find|preview-kill|type|keys)" ;;
+  *) die "unknown subcommand: $1 (expected ensure|send|close|status|mark|detect-cli|detect-model|models|find|list|preview-start|preview-find|preview-kill|type|keys)" ;;
 esac

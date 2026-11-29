@@ -1,0 +1,16 @@
+#!/usr/bin/env bash
+# scenario: run-here / Report documented
+# level: L1
+# requirement: Here report
+set -u
+. "$EVAL_ROOT/evals/_lib/runhere.sh"
+need_section
+has 'opsx/<change>' || fail "branch missing"
+has '\.\./wt-<change>' || fail "worktree missing"
+has 'VERDICT' || fail "gate VERDICT missing"
+has 'findings' || fail "leftover findings missing"
+has 'fix rounds' || fail "fix rounds missing"
+has 'apply failed|failed' || fail "apply failure missing"
+has 'PASS.*SKIP|SKIP.*PASS' || fail "end condition (PASS or SKIP) missing"
+has 'P0.*P1|P0/P1' || fail "no leftover P0/P1 condition missing"
+echo ok

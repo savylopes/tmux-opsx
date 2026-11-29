@@ -357,6 +357,8 @@ Propose a change the normal OpenSpec way, then hand it to tmux-opsx:
 | `/opsx-run <change> apply --model sonnet-4` | Same, but pins the apply window's model (default: the session that ran `/opsx-run`) |
 | `/opsx-run <change> review --reviewer-model opus` | Same action, but ops-reviewer runs on `opus`; the window remembers it. Also `--applier-model`, `--eval-model`, `--security-model`, `--qa-model` on any action (see [Per-agent models](#per-agent-models)) |
 | `/opsx-run <change> apply --validate` | Fire-and-forget: change window `/goal` runs apply → eval → review → security → qa → fixes until all PASS/SKIP. Caller is not blocked |
+| `/opsx-run <change> apply --here` | Runs the apply in **this** session instead of a window (no tmux needed). Refused while a window owns the change |
+| `/opsx-run <change> apply --validate --here` | Same pipeline as `apply --validate` (eval → review → security → qa → fixes), run in this session. No window, no `/goal`, no preview for QA |
 | `/opsx-run <change> verify` | Runs `openspec validate --strict` + `status` **inline** and reports; only bothers the window if it fails |
 | `/opsx-run <change> eval` | One-shot **ops-eval** in the change window: writes/updates `evals/` checks for the change's scenarios, runs them, judges failures. No auto-fix |
 | `/opsx-run <change> eval --agentic` | Same, plus L3 (agent-in-the-loop) checks |
@@ -388,6 +390,8 @@ Propose a change the normal OpenSpec way, then hand it to tmux-opsx:
 | `/opsx-run <change> close` | Closes that change's window and stops its preview |
 | `/opsx-run close-all` | Closes every tmux-opsx window in the session and stops every preview in the project (asks first) |
 | `/opsx-run list` | Shows the windows in the current session (or the project's, from outside tmux) |
+
+**`--here`: run in this session.** `apply --here` and `apply --validate --here` (also `/opsx-run <change> --validate --here`) make the calling session the dispatcher: it runs the same ops-applier, ops-eval, ops-reviewer, ops-security and ops-qa steps and fix rounds as the window, on the same `opsx/<change>` branch and `../wt-<change>` worktree, and you answer prompts right here. It works without tmux. The session stays busy until the run ends, and every gate report and fix round grows the conversation, so the window is recommended for long `--validate` runs. No `/goal` is set; you can set one by hand before starting. QA gets no preview URL and starts the app itself. If a window already owns the change (`opsx-window.sh find <change>` finds it, in any status), `--here` refuses: close it first with `/opsx-run <change> close`. `--here` works only with `apply`.
 
 #### The whole arc
 
@@ -425,6 +429,7 @@ Everything tmux-related goes through one script, which you can also drive by han
 ~/.claude/skills/opsx-run/opsx-window.sh close  --all    [--force] [--keep-session]
 ~/.claude/skills/opsx-run/opsx-window.sh status <change> [--lines N]
 ~/.claude/skills/opsx-run/opsx-window.sh mark   <change>|. <busy|done|fail|idle|ask> [--if-busy]
+~/.claude/skills/opsx-run/opsx-window.sh find   <change>   # read-only: the change window's id, else exit 1 (apply --here)
 ~/.claude/skills/opsx-run/opsx-window.sh list
 ~/.claude/skills/opsx-run/opsx-window.sh preview-start <change> --cwd <dir> --script <file>   # used by opsx-preview.sh
 ~/.claude/skills/opsx-run/opsx-window.sh preview-find  <change>
@@ -490,7 +495,7 @@ The dispatcher names a model only for agents with a flag or a remembered value (
 1. **Preconditions.** The skill refuses to guess a change name — if it is missing or ambiguous it lists the active changes and asks.
 2. **Session.** Inside tmux, the window goes in your current session. Outside tmux, it creates (or reuses) a **session named after the project folder** and tells you how to attach.
 3. **Window.** `opsx-window.sh` finds a window by `@opsx_change` (or creates one with `tmux new-window -n <change> -c <project>`) running the detected agent CLI (`claude --permission-mode bypassPermissions`, `agent --force --approve-mcps --trust` for Cursor, `codex --dangerously-bypass-approvals-and-sandbox` for Codex, `opencode --auto --prompt …` for OpenCode, or `gemini --approval-mode=yolo --skip-trust -i …` for Gemini) with a dispatcher prompt. Pass `--agent-cli claude|agent|cursor|codex|opencode|gemini` to override, or set `$OPSX_AGENT_CLI`. Pass `--model <id>` (or `$OPSX_MODEL`) to pin the model; the default is this session's model (Cursor `selectedModel`, else `$ANTHROPIC_MODEL` / Claude settings / Codex `~/.codex/config.toml` / OpenCode `~/.config/opencode/opencode.json{,c}` / Gemini `$GEMINI_MODEL` or `~/.gemini/settings.json`). From a Cursor CLI session (`$CURSOR_AGENT` set), new windows default to `agent`; from a Codex session, to `codex`; from OpenCode, to `opencode`; from Gemini, to `gemini`. New work marks the window **busy** (`ox …change`, amber on dark). When the agent finishes it marks **done** (idle: `ox ·change`, mint on dark) or **fail** (`ox ✗change`, rose on dark). The pane stays dark; word color is the status. If the agent never marks, busy falls back to idle after ~40s of pane silence. `automatic-rename` / `allow-rename` stay off so the badge is not overwritten by the process name.
-4. **Dispatch.** On Claude/Cursor/OpenCode the window delegates to **ops-applier** (apply), **ops-eval** (eval), **ops-reviewer** (review), **ops-security** (security), or **ops-qa** (qa). Cursor CLI only loads project agents from `.cursor/agents/` — `ensure` symlinks all agents into the project. OpenCode `ensure` links them into `.opencode/agents/`. Gemini `ensure` links them into `.gemini/agents/`. Codex and Gemini usually do the work in the window. **`apply --validate`:** the **change window** uses `/goal` and loops apply → eval → review → security → qa → fix per gate until all PASS/SKIP. The calling session only starts that window and returns. Plain apply does not run eval, review, security, or QA.
+4. **Dispatch.** On Claude/Cursor/OpenCode the window delegates to **ops-applier** (apply), **ops-eval** (eval), **ops-reviewer** (review), **ops-security** (security), or **ops-qa** (qa). Cursor CLI only loads project agents from `.cursor/agents/` — `ensure` symlinks all agents into the project. OpenCode `ensure` links them into `.opencode/agents/`. Gemini `ensure` links them into `.gemini/agents/`. Codex and Gemini usually do the work in the window. **`apply --validate`:** the **change window** uses `/goal` and loops apply → eval → review → security → qa → fix per gate until all PASS/SKIP. The calling session only starts that window and returns (with `--here`, the calling session runs that loop itself). Plain apply does not run eval, review, security, or QA.
 5. **Apply.** The applier implements in a git worktree on **`opsx/<change>`**, then build/commit/report. Reviewer/security/qa only run on `apply --validate` or their standalone actions. Parallel workers are opt-in.
 6. **Reuse.** Later instructions are typed into the same window with `tmux send-keys -l` (literal, so `;`, `Enter` and control-sequences in your text stay text) and submitted.
 
@@ -567,7 +572,7 @@ Closing kills the agent session in that window along with anything it still had 
 
 ## Gates
 
-Gates are subagents that check an applied change and end with `VERDICT: PASS | FAIL | SKIP` plus numbered findings; they never fix product code themselves (ops-eval writes only its checks under `evals/`). `apply --validate` runs them in the change window (eval → review → security → qa) and fixes FAIL findings (via ops-applier, or directly on Codex/Gemini) until every gate is PASS or SKIP. Each one also runs on its own; review/security/qa take optional extra notes. No gate verdict is required for `merge` or `land` (land only runs the saved eval suite for regressions).
+Gates are subagents that check an applied change and end with `VERDICT: PASS | FAIL | SKIP` plus numbered findings; they never fix product code themselves (ops-eval writes only its checks under `evals/`). `apply --validate` runs them in the change window (or in this session with `--here`) (eval → review → security → qa) and fixes FAIL findings (via ops-applier, or directly on Codex/Gemini) until every gate is PASS or SKIP. Each one also runs on its own; review/security/qa take optional extra notes. No gate verdict is required for `merge` or `land` (land only runs the saved eval suite for regressions).
 
 ### ops-eval
 
@@ -1214,7 +1219,7 @@ Removes the `opsx` command (only if it is the tmux-opsx launcher), the `/opsx-ru
 
 ## Troubleshooting
 
-**Running outside tmux** — that's fine: `/opsx-run <change>` starts a detached session named after the project folder and puts the change window in it. It tells you the name; attach with `tmux attach -t <project>`. `apply`, `archive`, and free-form instructions all create the window (and the session, if needed) when it is missing. `status` and `list` only look it up. `/opsx-run` never falls back to running the work inline, because the whole point is not blocking your session.
+**Running outside tmux** — that's fine: `/opsx-run <change>` starts a detached session named after the project folder and puts the change window in it. It tells you the name; attach with `tmux attach -t <project>`. `apply`, `archive`, and free-form instructions all create the window (and the session, if needed) when it is missing. `status` and `list` only look it up. `/opsx-run` never falls back to running the work inline, because the whole point is not blocking your session. The one exception is the explicit `apply --here`, which needs no tmux at all.
 
 **The window is named `claude` instead of the change** — something re-enabled tmux's automatic rename. The script disables it per window at creation; check `tmux show-window-options -t <win> automatic-rename`.
 

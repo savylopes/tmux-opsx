@@ -1,0 +1,12 @@
+#!/usr/bin/env bash
+# scenario: run-here / Usage lines
+# level: L1
+# requirement: Here flag on apply
+set -u
+. "$EVAL_ROOT/evals/_lib/runhere.sh"
+[ -f "$SKILL" ] || fail "SKILL.md missing"
+blk=$(awk '/^## Usage/ {on=1; next} on && /^## / {exit} on' "$SKILL")
+for l in '/opsx-run <change> apply --here' '/opsx-run <change> apply --validate --here'; do
+  printf '%s\n' "$blk" | grep -qF -- "$l" || fail "usage block lacks: $l"
+done
+echo ok

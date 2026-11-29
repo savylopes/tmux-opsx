@@ -1,0 +1,11 @@
+#!/usr/bin/env bash
+# scenario: run-here / Preview fallback documented
+# level: L1
+# requirement: Here QA preview fallback
+set -u
+. "$EVAL_ROOT/evals/_lib/runhere.sh"
+need_section
+has 'PREVIEW_URL: none' || fail "PREVIEW_URL: none missing"
+has 'opsx-preview\.sh' || fail "does not say anything about opsx-preview.sh (should say it is not called)"
+printf '%s\n' "$SEC" | grep -iE 'opsx-preview\.sh' | grep -qiE 'not run|do not|never|no ' || fail "opsx-preview.sh not negated"
+echo ok
