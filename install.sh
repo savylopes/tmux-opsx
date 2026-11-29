@@ -1849,7 +1849,7 @@ openbot_run_installer() {
   # shellcheck disable=SC2016  # expanded by the privileged bash, not here
   openbot_priv bash -c '
     set -u
-    d=$(umask 077; mktemp -d "${TMPDIR:-/tmp}/opsx-openbot.XXXXXX") || exit 1
+    d=$(umask 077; mktemp -d /tmp/opsx-openbot.XXXXXX) || exit 1
     trap "rm -rf \"\$d\"" EXIT
     cp -- "$1" "$d/install-server.sh" || exit 1
     chmod 500 "$d/install-server.sh" || exit 1

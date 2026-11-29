@@ -22,22 +22,22 @@ The listener SHALL poll the delivery of each open decision push. When the delive
 An answer that matches no recorded option label, ignoring case, SHALL be typed as free text. Before typing, it SHALL be cut to its first line, stripped of control characters and capped at 500 characters. It SHALL be typed only through `opsx-window.sh type`. For a PR question, leading blanks and punctuation SHALL be removed first (no `!` shell or `/` slash command); if nothing is left, nothing SHALL be typed.
 
 #### Scenario: Free text to a PR question
-- **WHEN** a live PR nonce gets the answer `use develop but squash first`
+- **WHEN** a live PR nonce, whose relay question was seen open and whose pane runs the agent CLI, gets the answer `use develop but squash first`
 - **THEN** the pane receives `use develop but squash first` followed by Enter exactly once
 
 #### Scenario: Control characters removed
-- **WHEN** a live PR nonce gets an answer that contains an escape character
+- **WHEN** a live PR nonce, whose relay question was seen open and whose pane runs the agent CLI, gets an answer that contains an escape character
 - **THEN** the typed text contains no character below 0x20 and no 0x7f
 
 ### Requirement: Free text to a Claude question
 For a Claude question, a free-text answer SHALL send `menu-keys <options+1>` to reach the question's typed-answer entry, then type the text and press Enter. When `menu-keys` knows no reliable sequence for that entry, nothing SHALL be typed, and one push SHALL say the answer must be given in the terminal.
 
 #### Scenario: Typed answer to a Claude question
-- **WHEN** a live Claude nonce with 2 options, whose pane shows the question, gets the answer `neither, stop here`
+- **WHEN** a live Claude nonce with 2 options, whose relay question was seen open and whose pane runs `claude` and shows the question, gets the answer `neither, stop here`
 - **THEN** the pane receives the key sequence of `menu-keys 3`, then `neither, stop here` and Enter
 
 ### Requirement: Answers are typed only into the agent CLI
-Before it types an answer (an option, its menu keys, or free text), the listener SHALL check that the asking pane's foreground process is the agent CLI: `claude` for a Claude question; for a PR question a known agent CLI (`claude`, `codex`, `gemini`, `opencode`, `agent`, `cursor-agent`) or the window's `@opsx_agent_cli`, also when run as the script of `node`, `bun` or `deno`; never a shell. Otherwise nothing SHALL be typed, the nonce SHALL be forgotten, and one push SHALL say to answer in the terminal.
+Before it types an answer (an option, its menu keys, or free text), the listener SHALL check that the asking pane's foreground process is the agent CLI, never a shell: `claude` for a Claude question; for a PR question a known agent CLI or the window's `@opsx_agent_cli`, directly or as a `node`, `bun` or `deno` script. Otherwise nothing SHALL be typed, the nonce SHALL be forgotten, and one push SHALL say to answer in the terminal.
 
 #### Scenario: PR pane back at a shell
 - **WHEN** a live PR nonce gets an answer while the asking pane runs `bash` (the agent CLI exited)
@@ -91,11 +91,11 @@ For a well-formed answer with a live nonce, the listener SHALL deliver it into t
 - a Claude answer sends the key sequence printed by `opsx-notify.sh menu-keys <n>`.
 
 #### Scenario: PR answer typed once
-- **WHEN** an answer `ANSWER <nonce>: develop` arrives twice for a live PR nonce whose options are `main` and `develop`
+- **WHEN** an answer `ANSWER <nonce>: develop` arrives twice for a live PR nonce whose options are `main` and `develop`, and whose pane runs the agent CLI
 - **THEN** the pane receives `develop` followed by Enter exactly once
 
 #### Scenario: Claude answer sends the menu keys
-- **WHEN** an answer `ANSWER <nonce>: Rebase` arrives for a live Claude nonce whose options are `rebase` and `merge`, and the pane shows the question text
+- **WHEN** an answer `ANSWER <nonce>: Rebase` arrives for a live Claude nonce whose options are `rebase` and `merge`, and the pane runs `claude` and shows the question text
 - **THEN** the pane receives exactly the key sequence of `opsx-notify.sh menu-keys 1`
 
 ### Requirement: Stale tap reports already answered
@@ -135,7 +135,7 @@ A change window tagged `@opsx_pr=<n>` and `@opsx_pr_repo=<repo>` SHALL get the s
 - **THEN** the message text contains `https://github.com/acme/api/pull/42`
 
 #### Scenario: Answer typed into the change window
-- **WHEN** `pr.sh note 42 "q" --option main --option develop` ran for PR 42 maintained in window `add-thing`, and its delivery completes with `ANSWER <nonce>: develop`
+- **WHEN** `pr.sh note 42 "q" --option main --option develop` ran for PR 42 maintained in window `add-thing`, whose pane runs the agent CLI, and its delivery completes with `ANSWER <nonce>: develop`
 - **THEN** `develop` and Enter are typed into window `add-thing` exactly once
 
 ## REMOVED Requirements

@@ -24,9 +24,9 @@
 # `curl -H @<automation>/headers`, so the token is never in argv, a prompt,
 # the repository or stdout. The message is a fixed instruction followed by
 # the event between the markers `--- opsx event ---` and `--- end ---`, to be
-# read as data; inside the event every run of three or more dashes
-# (Unicode dashes too, spaces between allowed) becomes `--`, so the markers
-# cannot be imitated. clientMessageId is `opsx-<nonce>`.
+# read as data; inside the event every Unicode dash becomes `-` and every
+# run of three or more dashes (spaces between allowed) becomes `--`, so the
+# markers cannot be imitated. clientMessageId is `opsx-<nonce>`.
 # - A decision with a nonce asks the relay agent to put the question (and up
 #   to 3 options) to the user with its question tool, which makes the app
 #   push "waits for input", and to end its turn with exactly
