@@ -312,14 +312,13 @@ plan_dir() {
   [ ! -L "$ROOT/.opsx/plans/$n.md" ] || die "$ROOT/.opsx/plans/$n.md is a symlink; refusing to use the plan."
 }
 
-# plan_no_links <plan dir>: refuse a plan with a symlink among its files and
-# folders (meta, the .tsv files, notes/, answers/, spikes/ and what they hold:
-# depth 2). plan.sh makes none; a planted one could make the page read, or a
-# command write, a file outside the plan. Spike folders are checked at depth 2
-# only: what an exec leaves inside them is read without following links.
+# plan_no_links <plan dir>: refuse a plan with a symlink anywhere in its
+# folder (meta, the .tsv files, notes/, answers/, spikes/ and every file of a
+# spike). plan.sh makes none; a planted one could make the page read, or a
+# command write, a file outside the plan.
 plan_no_links() {
   local l
-  l=$(find "$1" -mindepth 1 -maxdepth 2 -type l -print -quit 2>/dev/null) || die "cannot list $1."
+  l=$(find "$1" -mindepth 1 -type l -print -quit 2>/dev/null) || die "cannot list $1."
   [ -z "$l" ] || die "$l is a symlink; refusing to use the plan (remove the link)."
 }
 

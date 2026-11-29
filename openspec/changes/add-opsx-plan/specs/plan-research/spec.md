@@ -596,7 +596,7 @@ The page SHALL be built only from files inside the plan's folder and the linked 
 - **THEN** `criteria.tsv` has one row for `C1`, no row whose id is a path, the goal is unchanged, and the page holds nothing from that file
 
 ### Requirement: Plan files are never symlinks
-Every `plan.sh` command SHALL refuse a plan whose folder holds a symlink (its files, `notes/`, `answers/`, `spikes/` and what they hold). The renderer SHALL open no plan file or folder through a symlink.
+Every `plan.sh` command that opens a plan's folder SHALL refuse the plan when that folder holds a symlink anywhere (its files, `notes/`, `answers/`, `spikes/` and what they hold). The renderer SHALL open no plan file or folder through a symlink.
 
 #### Scenario: Symlinked plan files refused
 - **WHEN** `notes`, `answers` or `criteria.tsv` in the plan's folder is a symlink to a place outside it and `plan.sh page p` runs

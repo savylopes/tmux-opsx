@@ -967,6 +967,12 @@ ln -s "$SP/elsewhere/crit" "$S2/plain-link"
 (cd "$R8" && "$P" status s2 >/dev/null 2>&1); rc=$?
 ok "Any symlink in the plan folder makes every command refuse (status)" '[ $rc -ne 0 ]'
 rm -f "$S2/plain-link"
+printf 'KEEP\n' > "$SP/elsewhere/target"
+ln -s "$SP/elsewhere/target" "$R8/.opsx/plans/p/spikes/S1/spike.meta.tmp"
+(cd "$R8" && "$P" status p >/dev/null 2>&1); rc1=$?
+(cd "$R8" && "$P" spike abort p S1 >/dev/null 2>&1); rc2=$?
+ok "Symlink deep in a spike folder: status and spike abort refuse, the link target is unchanged" '[ $rc1 -ne 0 ] && [ $rc2 -ne 0 ] && [ "$(cat "$SP/elsewhere/target")" = KEEP ]'
+rm -f "$R8/.opsx/plans/p/spikes/S1/spike.meta.tmp"
 rm -rf "$SP/pp/plan/notes"; ln -s "$SP/elsewhere/n" "$SP/pp/plan/notes"; ln -s "$SP/elsewhere/a" "$SP/pp/plan/answers"
 mkdir -p "$SP/pp/plan/spikes"; ln -s "$SP/elsewhere" "$SP/pp/plan/spikes/S1"
 printf 'G1\tmissing\t0\t-\t-\tgoal\n' > "$SP/pp/data/conformance.tsv"
@@ -996,6 +1002,9 @@ out=$(here "$P" page u 2>&1); rc=$?
 ok "Symlinked linked run folder: marked unreadable, page rendered" '[ $rc -eq 0 ] && printf "%s" "$out" | grep -q "^# run unreadable: $RUNU" && ! grep -q "What breaks" "$PR8/u/index.html"'
 rm -f "$R8/.opsx/questions/$RUNU"; mv "$SP/runu.dir" "$R8/.opsx/questions/$RUNU"
 
+ok "SKILL.md: a failing page has a failure path (run unreadable, non-zero exit)" 'grep -q "run unreadable" "$SK" && grep -q "When \`page\` itself exits non-zero" "$SK"'
+# E-F1: the second call is documented in one sentence per claim.
+ok "Second call documented: second /opsx-plan and --continue select the live window, --continue opens one when gone, nothing typed" 'grep -Eiq "second[^.]*/opsx-plan[^.]*live window" "$SK" && grep -Eiq -- "--continue[^.]*(live|existing) window" "$SK" && grep -Eiq -- "--continue.? opens a new window when the old one is gone" "$SK" && grep -Eiq "nothing is typed into a pane" "$SK"'
 # R-F6: evidence for a question the run does not have is refused.
 (cd "$R8" && "$P" evidence p "$RUN8:Q9" README.md 1 'hello' >/dev/null 2>&1); rc=$?
 ok "Evidence for an unknown question id refused, not recorded" '[ $rc -ne 0 ] && ! grep -q ":Q9" "$R8/.opsx/plans/p/evidence.tsv"'

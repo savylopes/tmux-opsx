@@ -191,7 +191,7 @@ The pages directory is `${XDG_STATE_HOME:-~/.local/state}/tmux-opsx/plans/<proje
 The plan folder may be planted (a repository that commits `.opsx/plans/<name>/`), and criteria come from tickets, so every file name and id is untrusted.
 - User text never passes through `awk -v`, which decodes `\n` and `\t` and could forge `criteria.tsv` rows; `plan.sh` passes such values through `ENVIRON`.
 - `conformance_lines` drops a row whose id is not `G1` or `C<n>`. `plan-page.py` checks every criterion id, note key, answer file name, evidence key, run id and spike id against its pattern (`fullmatch`) before it opens anything for it, and never joins a path from plan text.
-- Every `plan.sh` command refuses a plan whose folder holds a symlink down to depth 2 (`find -type l`), which also stops writes through a planted link. `plan-page.py` opens the plan folder, `notes/`, `answers/` and each spike folder with `O_DIRECTORY|O_NOFOLLOW` and each file relative to that descriptor with `O_NOFOLLOW`, so no component is followed.
+- Every `plan.sh` command that opens a plan refuses it when its folder holds a symlink anywhere (`find -type l`), which also stops writes through a planted link (`spike.meta.tmp`, `criteria.tsv.tmp`, the `.tsv` appends). `plan-page.py` opens the plan folder, `notes/`, `answers/` and each spike folder with `O_DIRECTORY|O_NOFOLLOW` and each file relative to that descriptor with `O_NOFOLLOW`, so no component is followed.
 - Zero-width and bidi format characters are removed with the control characters, so plan text cannot make one id or verdict look like another.
 
 ## Risks / Trade-offs
