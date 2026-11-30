@@ -5,67 +5,24 @@ TBD - created by archiving change add-mobile-notify. Update Purpose after archiv
 
 ## Requirements
 
-### Requirement: Self-hosted ntfy installed by install.sh
-`install.sh --expose-domain <d>` SHALL install, without calling `expose.sh`, a pinned checksum-verified ntfy binary, a config that listens only on `127.0.0.1` with base URL `https://ntfy.<d>` and denies all access by default, a `tmux-opsx-ntfy` systemd unit installed like `tmux-opsx-caddy`, and a static `opsx-ntfy` route in `caddy.json` for host `ntfy.<d>`. `--skip-notify` SHALL install none of it.
-
-#### Scenario: Route in the base config
-- **WHEN** `install.sh --expose-domain dev.example.com` runs in a scratch HOME with fake `caddy`, `ntfy` and `systemctl`
-- **THEN** `caddy.json` has a route with `@id` `opsx-ntfy` matching host `ntfy.dev.example.com` and proxying to `127.0.0.1:2586`, and the ntfy config has `base-url: https://ntfy.dev.example.com` and `auth-default-access: deny-all`
-
-#### Scenario: Expose routes are untouched
-- **WHEN** `expose.sh` adds and removes a route after the install
-- **THEN** the `opsx-ntfy` route is still in the proxy config
-
-#### Scenario: Skipped
-- **WHEN** `install.sh --expose-domain dev.example.com --skip-notify` runs in a fresh scratch HOME
-- **THEN** there is no `opsx-ntfy` route, no `tmux-opsx-ntfy` unit and no `notify.env`
-
-#### Scenario: Uninstalled
-- **WHEN** `install.sh --uninstall` runs after an install with ntfy
-- **THEN** the `tmux-opsx-ntfy` unit file and the `opsx-ntfy` route are gone
-
-### Requirement: ntfy credentials
-`install.sh` SHALL create one ntfy user `opsx` with a generated password, a random topic the user may read and write, and a publish token, and SHALL keep them on a re-run while they still work. It SHALL also create a reply topic `<topic>-reply` that `opsx` may read, and a user `opsx-reply` with write-only access to that topic and a token, kept the same way.
-
-#### Scenario: Re-run keeps the credentials
-- **WHEN** `install.sh --expose-domain dev.example.com` runs a second time
-- **THEN** `notify.env` has the same `NTFY_TOKEN` and `NTFY_TOPIC`, and no second ntfy user is created
-
-#### Scenario: Reply user is write-only
-- **WHEN** `install.sh --expose-domain dev.example.com` runs in a scratch HOME with a fake `ntfy` that logs its calls
-- **THEN** the log grants `opsx-reply` write-only (`wo`) access to the reply topic and nothing else, and grants `opsx` read access to it
-
-#### Scenario: Re-run keeps the reply credentials
-- **WHEN** `install.sh --expose-domain dev.example.com` runs a second time
-- **THEN** `notify.env` has the same `NTFY_REPLY_TOPIC` and `NTFY_REPLY_TOKEN`, and no second `opsx-reply` user is created
-
-### Requirement: Notification config
-The push helper SHALL read its settings only from `~/.config/tmux-opsx/notify.env` (`NTFY_URL`, `NTFY_TOPIC`, `NTFY_TOKEN`, and optionally `NTFY_REPLY_TOPIC`, `NTFY_REPLY_TOKEN`), which `install.sh` writes with mode 600. The file SHALL also work when written by hand for any ntfy server. The tokens and the ntfy password SHALL never be written to the repository, to a window prompt, or to stdout, except `opsx notify info --show-password` prints the password.
-
-#### Scenario: Private file
-- **WHEN** `install.sh --expose-domain dev.example.com` writes `notify.env`
-- **THEN** the file's mode is `600`
-
-#### Scenario: Info hides the password
-- **WHEN** `opsx notify info` runs
-- **THEN** it prints the ntfy URL, the user `opsx` and the topic, and does not print the password or the token
-
-#### Scenario: Info hides the reply token
-- **WHEN** `opsx notify info` runs with `NTFY_REPLY_TOKEN` set
-- **THEN** it prints the reply topic and does not print the reply token
-
 ### Requirement: Send a push without breaking the caller
-The push helper SHALL send one ntfy message to the configured topic, authenticated with the token, with a timeout of at most 5 seconds. The body SHALL be plain text (no Markdown rendering, no `Markdown: yes` header), converted from Markdown as described in Push body is plain text for the phone, at most 500 characters, and the helper SHALL never print the token.
+The push helper SHALL send each push to the relay agent through the local scripts API (see Each push is one relay message), with a timeout of at most 5 seconds. The event text SHALL be plain text, converted from Markdown as described in Push body is plain text for the phone, at most 500 characters.
 
 #### Scenario: Long body is capped
 - **WHEN** the body is 2000 characters
-- **THEN** the fake `curl` receives a body of at most 500 characters and no `Markdown: yes` header
+- **THEN** the event text between the data markers in the fake API request is at most 500 characters
 
 ### Requirement: Push failures never break the caller
-The push helper SHALL exit 0 when `notify.env` is missing or incomplete, and when the server cannot be reached or rejects the message. `opsx notify test` SHALL send a test message and report a failure with a non-zero exit.
+The push helper SHALL exit 0 in any of these cases:
+- `openbot.env` is missing;
+- the automation directory or its files cannot be read;
+- the relay agent is not listed;
+- the local API cannot be reached or rejects the message.
+
+`opsx notify test` SHALL send a test message, wait up to 2 minutes for its delivery to complete, and report any failure with a non-zero exit.
 
 #### Scenario: Not configured
-- **WHEN** `notify.env` does not exist and `opsx-notify.sh finished "t" "b"` runs
+- **WHEN** no automation directory exists and `opsx-notify.sh finished "t" "b"` runs
 - **THEN** it exits 0 and the fake `curl` is not called
 
 #### Scenario: Server down
@@ -150,10 +107,10 @@ When a busy window falls back to idle on silence, a `finished` push saying the w
 - **THEN** `settings.json` has no hook command pointing at `opsx-notify`
 
 ### Requirement: Reply listener unit
-`install.sh --expose-domain <d>` on Linux SHALL install and enable a systemd user unit `tmux-opsx-notify-listen` that runs `opsx-notify.sh listen` as the user and restarts it on failure. `--skip-notify` and `--uninstall` SHALL stop and remove it. On macOS it SHALL print the command to run the listener instead.
+On Linux, when `--with-openbot` is given or OpenBot is already present (`openbot` on `PATH` or the automation directory exists), `install.sh` SHALL install and enable a systemd user unit `tmux-opsx-notify-listen` that runs `opsx-notify.sh listen` as the user and restarts it on failure, without needing `--expose-domain`. `--skip-notify` and `--uninstall` SHALL stop and remove it. On macOS it SHALL print the command to run the listener instead.
 
 #### Scenario: Unit installed
-- **WHEN** `install.sh --expose-domain dev.example.com` runs in a scratch HOME with a fake `systemctl`
+- **WHEN** `install.sh` runs in a scratch HOME with a fake `systemctl` and a fake `openbot` on `PATH`
 - **THEN** `~/.config/systemd/user/tmux-opsx-notify-listen.service` exists, its `ExecStart` runs the installed `opsx-notify.sh listen`, and the fake `systemctl` was called with `--user enable --now tmux-opsx-notify-listen`
 
 #### Scenario: Unit removed
@@ -189,3 +146,91 @@ A plain-text body longer than about 400 characters SHALL be cut at the last sent
 #### Scenario: Short body not cut
 - **WHEN** the body is 120 characters
 - **THEN** the fake `curl` body has no `…`
+
+### Requirement: OpenBot relay config
+The push helper SHALL read `~/.config/tmux-opsx/openbot.env` (mode 600) for `OPENBOT_AGENT` (default `opsx`) and the optional `OPENBOT_AUTOMATION_DIR` (default `~/.config/OpenBot/automation`). It SHALL authenticate only with `-H @<automation>/headers`. The OpenBot token SHALL never appear in a process argument, a window prompt, the repository, or stdout.
+
+#### Scenario: Token stays out of argv
+- **WHEN** a push is sent with a fake `curl` that logs its arguments
+- **THEN** the log has `-H @<automation>/headers` and does not contain the token
+
+#### Scenario: Info hides the token
+- **WHEN** `opsx notify info` runs
+- **THEN** it prints the relay agent name and the automation directory, and does not print the token
+
+### Requirement: OpenBot install is opt-in
+`install.sh` SHALL install, upgrade or sign in OpenBot only when `--with-openbot` is given; `--upgrade-openbot` implies it. Without the flag it SHALL call nothing through `sudo` for OpenBot, and SHALL print one line saying that phone notifications need `--with-openbot` or an existing OpenBot. `--with-openbot` together with `--skip-notify` SHALL exit 2 before changing anything.
+
+#### Scenario: Not installed without the flag
+- **WHEN** `install.sh` runs as root in a scratch HOME with `OPSX_OPENBOT_INSTALLER` set to a fake script that logs its arguments, without `--with-openbot`
+- **THEN** the fake script did not run, nothing was run through `sudo`, and the output says phone notifications need `--with-openbot`
+
+#### Scenario: Flag conflicts with skip-notify
+- **WHEN** `install.sh --with-openbot --skip-notify` runs
+- **THEN** it exits 2 before changing anything
+
+### Requirement: OpenBot server installed by install.sh
+With `--with-openbot`, on Linux with systemd, `install.sh` SHALL install the OpenBot server when `openbot` is not on `PATH`, or reinstall it when `--upgrade-openbot` is given. It SHALL run OpenBot's `install-server.sh` from the pinned commit after checking its pinned sha256. It SHALL run it with `--user <invoking user>` through the privileged-step helper, and never pipe a download into a shell.
+
+#### Scenario: Installed with the pinned script
+- **WHEN** `install.sh --with-openbot` runs as root in a scratch HOME with `OPSX_OPENBOT_INSTALLER` set to a fake script that logs its arguments, and no `openbot` on `PATH`
+- **THEN** the fake script ran once with `--user` and the invoking user's name
+
+#### Scenario: Checksum mismatch
+- **WHEN** `OPSX_OPENBOT_INSTALLER_SHA256` does not match the fake script
+- **THEN** the script is not run, an error naming the mismatch is printed, and the rest of the install finishes with exit 0
+
+#### Scenario: Already installed
+- **WHEN** a fake `openbot` is on `PATH` and `install.sh --with-openbot` runs without `--upgrade-openbot`
+- **THEN** the installer script is not run
+
+#### Scenario: No privilege
+- **WHEN** `install.sh --with-openbot` runs as a normal user with `OPSX_EXPOSE_NO_SUDO=1`
+- **THEN** it does not run the installer and prints a `sudo bash` command for the downloaded script with `--user`
+
+### Requirement: OpenBot login and app steps
+With `--with-openbot`, when OpenBot is installed but not signed in, `install.sh` SHALL run `openbot login` through the privileged-step helper if a terminal is open, and print the command otherwise. It SHALL then print the app-only steps (provider, relay agent, Local scripts, Requests an hour, phone) and report whether the relay agent is reachable. A failure in any OpenBot step SHALL NOT fail the install.
+
+#### Scenario: Relay agent not yet created
+- **WHEN** `install.sh --with-openbot` finishes with OpenBot installed and no automation directory
+- **THEN** it exits 0, prints the app steps, and says the relay agent is not reachable
+
+#### Scenario: macOS
+- **WHEN** `install.sh --with-openbot` runs with `uname` reporting Darwin
+- **THEN** no installer script is run and the output names the OpenBot desktop app download
+
+### Requirement: ntfy removed from earlier installs
+On every run that installs notifications, and on `--uninstall`, `install.sh` SHALL remove `ntfy-server.yml`, `tmux-opsx-ntfy.service`, the `opsx-ntfy` route in `caddy.json` and the `NTFY_*` keys of `notify.env`. It SHALL print the `sudo` command to disable the `tmux-opsx-ntfy` unit when that unit file existed. It SHALL keep the ntfy state directory and print its removal command.
+
+#### Scenario: Upgrade from ntfy
+- **WHEN** `install.sh` runs in a scratch HOME that has an `opsx-ntfy` route, `ntfy-server.yml`, `tmux-opsx-ntfy.service` and `notify.env`
+- **THEN** none of them remain, the other `caddy.json` routes are unchanged, and the output contains `systemctl disable --now tmux-opsx-ntfy`
+
+#### Scenario: No ntfy installed
+- **WHEN** `install.sh --expose-domain dev.example.com` runs in a fresh scratch HOME
+- **THEN** there is no ntfy binary, no `opsx-ntfy` route and no `tmux-opsx-ntfy` unit
+
+### Requirement: Uninstall keeps OpenBot
+`install.sh --uninstall` SHALL NOT remove OpenBot, because it also holds the user's other agents. It SHALL print how to remove it.
+
+#### Scenario: Uninstall keeps OpenBot
+- **WHEN** `install.sh --uninstall` runs with a fake `openbot` on `PATH`
+- **THEN** the fake `openbot` is not called with an uninstall command, and the output says how to remove OpenBot
+
+### Requirement: Each push is one relay message
+A decision or finished push SHALL be exactly one `POST /v1/agents/<id>/messages` to the relay agent, with `clientMessageId` `opsx-<nonce>` and the event placed between fixed data markers after a fixed instruction. A `429` answer SHALL drop the push, log it once, and SHALL NOT retry.
+
+#### Scenario: Message shape
+- **WHEN** `opsx-window.sh mark fix-x done` sends its push against a fake OpenBot API
+- **THEN** exactly one messages request is made, its text contains `--- opsx event ---` and `fix-x`, and its `clientMessageId` starts with `opsx-`
+
+#### Scenario: Rate limited
+- **WHEN** the fake API answers `429`
+- **THEN** the helper exits 0 and makes no second messages request
+
+### Requirement: Undelivered pushes are visible
+`opsx notify status` SHALL list each relay question still waiting for the user. It SHALL also list each push whose delivery is still `queued` or `starting` more than 10 minutes after it was sent.
+
+#### Scenario: Provider at its limit
+- **WHEN** a delivery stays `queued` in the fake API for 11 minutes
+- **THEN** `opsx notify status` lists that window's push as not started
