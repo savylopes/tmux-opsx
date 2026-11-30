@@ -1,0 +1,23 @@
+#!/usr/bin/env bash
+# scenario: opsx-guide / No raw send-keys
+# level: L1
+# requirement: Guide teaches how to inspect and act
+set -u
+G=$EVAL_ROOT/skills/opsx-guide
+bad=0
+grep -n 'tmux send-keys' "$G/SKILL.md" "$G/tools.md" "$G/reference.md" | tee "$EVAL_TMP/hits" >/dev/null
+cat "$EVAL_TMP/hits"
+while IFS= read -r l; do
+  txt=${l#*:*:}
+  echo "$txt" | grep -Eqi '\b(never|do not|don.t|must not)\b' || { echo "not in a never rule: $l"; bad=1; }
+done < "$EVAL_TMP/hits"
+# Also: SKILL.md must teach opsx-window.sh type and /opsx-run <change> <instruction>
+grep -qF 'opsx-window.sh type' "$G/SKILL.md" || { echo "SKILL.md does not teach opsx-window.sh type"; bad=1; }
+grep -qF '/opsx-run <change> <instruction>' "$G/SKILL.md" || { echo "SKILL.md does not teach /opsx-run <change> <instruction>"; bad=1; }
+# first look order
+B=$EVAL_TMP/body.md; awk '/^---$/{c++; next} c>=2' "$G/SKILL.md" > "$B"
+a=$(grep -n 'opsx-window.sh list' "$B" | head -1 | cut -d: -f1); b=$(grep -n 'opsx-window.sh status' "$B" | head -1 | cut -d: -f1); c=$(grep -n 'opsx notify status' "$B" | head -1 | cut -d: -f1)
+echo "first-look lines: list=$a status=$b notify status=$c"
+{ [ -n "$a" ] && [ -n "$b" ] && [ -n "$c" ] && [ "$a" -lt "$b" ] && [ "$b" -lt "$c" ]; } || { echo "first-look order list < status < notify status not found"; bad=1; }
+[ "$bad" -eq 0 ] || { echo FAIL; exit 1; }
+echo OK

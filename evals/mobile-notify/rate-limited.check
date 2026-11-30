@@ -1,0 +1,14 @@
+#!/usr/bin/env bash
+# scenario: mobile-notify / Rate limited
+# level: L2
+# requirement: Each push is one relay message
+set -u
+. "$EVAL_ROOT/evals/_lib/openbot.sh"
+ob_setup
+echo 429 > "$FO/messages_status"
+out=$(bash "$NOTIFY_SH" finished "t" "body" 2>&1); rc=$?; echo "rc=$rc out=[$out]"
+[ "$rc" -eq 0 ] || fail "helper exit $rc, expected 0"
+sleep 3
+n=$(grep -c '^POST /v1/agents/agent-1/messages' "$FO/requests.log" 2>/dev/null); echo "messages requests: $n"
+[ "$n" -eq 1 ] || fail "expected exactly one (rejected) messages request, got $n"
+echo OK

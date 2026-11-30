@@ -1,0 +1,14 @@
+#!/usr/bin/env bash
+# scenario: mobile-notify / No ntfy installed
+# level: L2
+# requirement: ntfy removed from earlier installs
+set -u
+. "$EVAL_ROOT/evals/_lib/openbot.sh"
+act_as_root
+out=$(CLOUDFLARE_API_TOKEN=t1 OPSX_EXPOSE_SKIP_VERIFY=1 OPSX_CADDY_BIN="$FAKE_CADDY" install_nt --expose-domain dev.example.com); rc=$?
+echo "rc=$rc"; echo "$out" | tail -15
+[ "$rc" -eq 0 ] || fail "install exit $rc"
+[ -f "$CFG_DIR/caddy.json" ] || fail "setup: no caddy.json"
+n=$(find "$HOME" -iname '*ntfy*' 2>/dev/null); [ -z "$n" ] || fail "ntfy files exist: $n"
+grep -q 'opsx-ntfy' "$CFG_DIR/caddy.json" && fail "opsx-ntfy route in caddy.json"
+echo OK

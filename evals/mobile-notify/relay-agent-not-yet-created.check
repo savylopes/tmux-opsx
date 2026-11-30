@@ -1,0 +1,13 @@
+#!/usr/bin/env bash
+# scenario: mobile-notify / Relay agent not yet created
+# level: L2
+# requirement: OpenBot login and app steps
+set -u
+. "$EVAL_ROOT/evals/_lib/openbot.sh"
+act_as_root; fake_openbot_cmd
+[ ! -d "$AUTO" ] || fail "setup: automation dir exists"
+run_inst --with-openbot
+[ "$IRC" -eq 0 ] || fail "exit $IRC"
+for w in 'Local scripts' 'Requests an hour' 'relay agent' 'phone'; do echo "$IOUT" | grep -qi "$w" || fail "app steps lack: $w"; done
+echo "$IOUT" | grep -qi 'not reachable' || fail "output does not say the relay agent is not reachable"
+echo OK

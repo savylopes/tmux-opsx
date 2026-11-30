@@ -1,0 +1,19 @@
+#!/usr/bin/env bash
+# scenario: notify-actions / Free text the relay never asked for
+# level: L2
+# requirement: Free text needs an open relay question
+set -u
+. "$EVAL_ROOT/evals/_lib/openbot.sh"
+ob_setup
+read -r w p < <(typed_win pr-42 line)
+ask_pr "$p" "main or develop?" --option main --option develop
+# no pending.json: OpenBot never shows an open question for this delivery
+listener_up
+ob_complete 1 "ANSWER $N: use develop but squash first"
+ob_wait_msgs 2 15 || fail "no push saying to answer in the terminal"
+sleep 4
+echo "messages: $(ob_msg_count)"; ob_text 2
+[ "$(ob_msg_count)" -eq 2 ] || fail "expected exactly one extra push"
+ob_text 2 | grep -qi 'terminal' || fail "the push does not say to answer in the terminal"
+[ ! -s "$EVAL_TMP/typed.pr-42" ] || fail "something was typed: $(cat "$EVAL_TMP/typed.pr-42")"
+echo OK

@@ -1,0 +1,13 @@
+#!/usr/bin/env bash
+# scenario: mobile-notify / No privilege
+# level: L2
+# requirement: OpenBot server installed by install.sh
+set -u
+. "$EVAL_ROOT/evals/_lib/openbot.sh"
+no_real_openbot || exit 77
+[ "$(id -u)" -ne 0 ] || { echo "runs as real root; the scenario needs a normal user"; exit 77; }
+export OPSX_EXPOSE_NO_SUDO=1
+run_inst --with-openbot
+[ ! -s "$INST_LOG" ] || fail "the installer ran"
+echo "$IOUT" | grep -E 'sudo bash .*--user '"$(id -un)" || fail "no 'sudo bash <script> --user $(id -un)' command printed"
+echo OK

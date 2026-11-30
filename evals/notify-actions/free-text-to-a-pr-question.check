@@ -1,0 +1,17 @@
+#!/usr/bin/env bash
+# scenario: notify-actions / Free text to a PR question
+# level: L2
+# requirement: Free-text answers are sanitized
+set -u
+. "$EVAL_ROOT/evals/_lib/openbot.sh"
+ob_setup
+read -r w p < <(typed_win pr-42 line)
+ask_pr "$p" "main or develop?" --option main --option develop
+ob_open_question 1
+listener_up
+ob_complete 1 "ANSWER $N: use develop but squash first"
+wait_typed pr-42 15 || fail "nothing was typed"
+sleep 2
+od -c "$EVAL_TMP/typed.pr-42" | head -3
+typed_is pr-42 "use develop but squash first" || fail "expected exactly one line 'use develop but squash first'"
+echo OK

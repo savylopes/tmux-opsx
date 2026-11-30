@@ -1,0 +1,21 @@
+#!/usr/bin/env bash
+# scenario: notify-actions / PR pane back at a shell
+# level: L2
+# requirement: Answers are typed only into the agent CLI
+set -u
+. "$EVAL_ROOT/evals/_lib/openbot.sh"
+ob_setup
+TYPED_PROC=bash   # the asking pane runs bash: the agent CLI exited
+read -r w p < <(typed_win pr-42 line)
+cmd=$(TM display -p -t "$p" '#{pane_current_command}'); echo "pane runs: $cmd"
+[ "$cmd" = bash ] || fail "setup: pane does not run bash"
+ask_pr "$p" "main or develop?" --option main --option develop
+listener_up
+ob_complete 1 "ANSWER $N: develop"
+ob_wait_msgs 2 15 || fail "no push saying the window no longer runs its agent CLI"
+sleep 4
+echo "messages: $(ob_msg_count)"; ob_text 2
+[ "$(ob_msg_count)" -eq 2 ] || fail "expected exactly one extra push"
+ob_text 2 | grep -qi 'agent CLI' || fail "the push does not say the window no longer runs its agent CLI"
+[ ! -s "$EVAL_TMP/typed.pr-42" ] || fail "something was typed: $(cat "$EVAL_TMP/typed.pr-42")"
+echo OK

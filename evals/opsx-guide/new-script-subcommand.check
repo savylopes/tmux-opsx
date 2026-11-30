@@ -1,0 +1,16 @@
+#!/usr/bin/env bash
+# scenario: opsx-guide / New script subcommand
+# level: L1
+# requirement: Reference stays current
+set -u
+. "$EVAL_ROOT/evals/_lib/guide.sh"; scratch_repo
+f=$COPY/skills/opsx-run/opsx-window.sh
+bash "$COPY/tests/test-guide.sh" --check "$COPY" >/dev/null 2>&1 || { echo "FAIL: setup: the unmodified copy already fails"; exit 1; }
+sed -i '2a # Usage: opsx-window.sh frobnicate <window>   (added by the eval)' "$f"
+sed -n 1,5p "$f"
+out=$(bash "$COPY/tests/test-guide.sh" --check "$COPY" 2>&1); rc=$?; echo "rc=$rc"; echo "$out" | head -10
+[ "$rc" -ne 0 ] || { echo "FAIL: stale reference.md accepted"; exit 1; }
+bash "$COPY/skills/opsx-guide/gen-reference.sh" --root "$COPY" >/dev/null || { echo "FAIL: regenerate failed"; exit 1; }
+bash "$COPY/tests/test-guide.sh" --check "$COPY" >/dev/null 2>&1; rc=$?; echo "after regenerating rc=$rc"
+[ "$rc" -eq 0 ] || { echo "FAIL: still failing after regenerating"; exit 1; }
+echo OK

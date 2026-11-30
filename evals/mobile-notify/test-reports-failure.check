@@ -3,10 +3,10 @@
 # level: L1
 # requirement: Push failures never break the caller
 set -u
-. "$EVAL_ROOT/evals/_lib/notify.sh"
-write_notify_env
+. "$EVAL_ROOT/evals/_lib/openbot.sh"
+ob_env; mkdir -p "$AUTO"; echo http://127.0.0.1:9 > "$AUTO/url"; echo "Authorization: Bearer x" > "$AUTO/headers"; echo x > "$AUTO/token"
 export FAKE_CURL_RC=7
-out=$("$EVAL_ROOT/bin/opsx" notify test 2>&1); rc=$?; echo "rc=$rc"; echo "$out"
-[ "$rc" -ne 0 ] || fail "expected a non-zero exit"
+out=$(bash "$EVAL_ROOT/bin/opsx" notify test 2>&1); rc=$?; echo "rc=$rc out=[$out]"
+[ "$rc" -ne 0 ] || fail "opsx notify test exited 0 although curl failed"
 echo "$out" | grep -qi 'fail' || fail "output does not say the push failed"
 echo OK

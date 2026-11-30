@@ -1,0 +1,15 @@
+#!/usr/bin/env bash
+# scenario: mobile-notify / Checksum mismatch
+# level: L2
+# requirement: OpenBot server installed by install.sh
+set -u
+. "$EVAL_ROOT/evals/_lib/openbot.sh"
+no_real_openbot || exit 77
+act_as_root
+export OPSX_OPENBOT_INSTALLER_SHA256=0000000000000000000000000000000000000000000000000000000000000000
+run_inst --with-openbot
+[ "$IRC" -eq 0 ] || fail "install exit $IRC, expected 0 (the rest finishes)"
+[ ! -s "$INST_LOG" ] || fail "the installer ran despite the mismatch"
+echo "$IOUT" | grep -qi 'sha256\|checksum' && echo "$IOUT" | grep -qi 'match' || fail "no error naming the mismatch"
+[ -f "$HOME/.claude/skills/opsx-guide/SKILL.md" ] || fail "the rest of the install did not finish"
+echo OK

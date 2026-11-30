@@ -3,9 +3,14 @@
 # level: L1
 # requirement: Push failures never break the caller
 set -u
-. "$EVAL_ROOT/evals/_lib/notify.sh"
-[ ! -e "$NOTIFY_ENV" ] || fail "setup: notify.env exists"
+. "$EVAL_ROOT/evals/_lib/openbot.sh"
+[ ! -e "$AUTO" ] || fail "setup: automation dir exists"
 out=$(bash "$NOTIFY_SH" finished "t" "b" 2>&1); rc=$?; echo "rc=$rc out=[$out]"
-[ "$rc" -eq 0 ] || fail "expected exit 0, got $rc"
-[ "$(curl_calls)" -eq 0 ] || fail "curl was called"
+[ "$rc" -eq 0 ] || fail "exit $rc"
+sleep 1
+echo "curl calls: $(curl_log_calls)"; [ "$(curl_log_calls)" -eq 0 ] || fail "curl was called"
+# also with openbot.env present but no automation dir
+ob_env; out=$(bash "$NOTIFY_SH" finished "t" "b" 2>&1); rc=$?; echo "rc=$rc (env, no automation dir)"
+[ "$rc" -eq 0 ] || fail "exit $rc with openbot.env only"
+sleep 1; [ "$(curl_log_calls)" -eq 0 ] || fail "curl was called with no automation dir"
 echo OK

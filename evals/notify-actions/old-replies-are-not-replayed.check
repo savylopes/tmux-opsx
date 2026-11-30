@@ -3,17 +3,14 @@
 # level: L2
 # requirement: Listener survives the server
 set -u
-. "$EVAL_ROOT/evals/_lib/actions.sh"
-need_json; write_notify_env_reply; start_tmux
+. "$EVAL_ROOT/evals/_lib/openbot.sh"
+ob_setup
 read -r w p < <(typed_win pr-42 line)
-pr_setup 42
-pr_note "$p" 42 "main or develop?" --option main --option develop >/dev/null
-wait_calls 1 10 || fail "no push"; sleep 1; n=$(last_nonce); reset_curl
-# a valid reply published 100 s before the listener starts; the model serves history only when asked for it with since=
-echo "h1 $(( $(date +%s) - 100 )) $n:1" > "$STREAM/history"
-start_listener 6; sleep 3.5; stop_listener
-[ -d "$SUB_DIR/c1" ] || fail "listener never subscribed"
-cat "$SUB_DIR/c1/args"
-t=$(typed pr-42); echo "typed=[$t]"
-[ -z "$t" ] || fail "an old reply was replayed into the pane"
+ask_pr "$p" "main or develop?" --option main --option develop
+ob_complete 1 "ANSWER $N: develop"
+# the delivery is not in the listener's open-delivery list (state folder of open deliveries)
+dd="$XDG_STATE_HOME/tmux-opsx/notify/deliveries"; ls "$dd"; rm -f "$dd"/*
+listener_up
+sleep 6
+[ ! -s "$EVAL_TMP/typed.pr-42" ] || fail "an old reply was typed: $(cat "$EVAL_TMP/typed.pr-42")"
 echo OK

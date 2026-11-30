@@ -10,7 +10,7 @@
 #   sessions bring Claude Code conversations back after a tmux restart:
 #            opsx sessions list [--live] | save | restore [--no-nudge]
 #            (hook: run by Claude Code's SessionStart hook; see README)
-#   notify   phone push notifications (ntfy): opsx notify test | info [--show-password]
+#   notify   phone push notifications (OpenBot): opsx notify test | info | status
 #            (see: opsx notify --help)
 #   help     show this help
 #
@@ -58,20 +58,23 @@ run_skill_script() {
 notify_usage() {
   cat <<'EOF'
 Usage: opsx notify <command>
-  test                   send a test push; exits non-zero with the HTTP status on failure
-  info [--show-password] print the ntfy URL, user and topic (the password only with
-                         --show-password; never the token) and the Android setup line
+  test     send a test message to the OpenBot relay agent and wait up to 2 min
+           for its delivery; exits non-zero with the reason on failure
+  info     print the relay agent and the OpenBot automation folder (never the token)
+  status   list the relay questions waiting for you, and pushes not started
+           10 min after they were sent (for example, the provider is at its limit)
 
-Settings: ${XDG_CONFIG_HOME:-~/.config}/tmux-opsx/notify.env (NTFY_URL, NTFY_TOPIC,
-NTFY_TOKEN), written by ./install.sh --expose-domain <d> or by hand for any ntfy server.
+Settings: ${XDG_CONFIG_HOME:-~/.config}/tmux-opsx/openbot.env (OPENBOT_AGENT, default
+opsx; OPENBOT_AUTOMATION_DIR, default ~/.config/OpenBot/automation), written by
+./install.sh --with-openbot or when OpenBot is already installed.
 EOF
 }
 
 notify_cmd() {
   case "${1:-}" in
-    test) shift; [ $# -eq 0 ] || { notify_usage >&2; exit 2; }
-          run_skill_script opsx-run/opsx-notify.sh test ;;
-    info) shift; run_skill_script opsx-run/opsx-notify.sh info "$@" ;;
+    test|info|status)
+          c=$1; shift; [ $# -eq 0 ] || { notify_usage >&2; exit 2; }
+          run_skill_script opsx-run/opsx-notify.sh "$c" ;;
     ""|help|-h|--help) notify_usage ;;
     *) printf 'opsx notify: unknown command %s\n\n' "'$1'" >&2; notify_usage >&2; exit 2 ;;
   esac

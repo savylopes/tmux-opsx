@@ -1,0 +1,21 @@
+#!/usr/bin/env bash
+# scenario: notify-actions / OpenBot restarted
+# level: L2
+# requirement: Listener survives the server
+set -u
+. "$EVAL_ROOT/evals/_lib/openbot.sh"
+export OPSX_NOTIFY_LISTEN_BACKOFF=1
+ob_setup
+read -r w p < <(typed_win pr-42 line)
+ask_pr "$p" "main or develop?" --option main --option develop
+listener_up
+old_url=$(cat "$AUTO/url"); old_tok=$OB_TOKEN
+ob_stop; sleep 2
+ob_start
+[ "$(cat "$AUTO/url")" != "$old_url" ] || echo "note: same port reused"
+[ "$OB_TOKEN" != "$old_tok" ] || fail "setup: token did not change"
+ob_complete 1 "ANSWER $N: develop"
+wait_typed pr-42 30 || { cat "$EVAL_TMP/listen.out"; fail "nothing typed after the restart"; }
+sleep 3
+typed_is pr-42 develop || fail "expected exactly one line 'develop'"
+echo OK

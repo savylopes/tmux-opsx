@@ -1,0 +1,18 @@
+#!/usr/bin/env bash
+# scenario: notify-actions / Malformed answer
+# level: L2
+# requirement: Answer read from the delivery
+set -u
+. "$EVAL_ROOT/evals/_lib/openbot.sh"
+ob_setup
+read -r w p < <(typed_win pr-42 line)
+ask_pr "$p" "main or develop?" --option main --option develop
+listener_up
+ob_complete 1 "Sure, I picked main for you"
+ob_wait_msgs 2 15 || fail "no 'could not read' push was sent"
+sleep 4
+echo "messages: $(ob_msg_count)"; ob_text 2
+[ "$(ob_msg_count)" -eq 2 ] || fail "expected exactly one extra push"
+ob_text 2 | grep -qi 'could not\|couldn.t\|cannot\|unable\|not read' || fail "the extra push does not say the answer could not be read"
+[ ! -s "$EVAL_TMP/typed.pr-42" ] || fail "something was typed: $(cat "$EVAL_TMP/typed.pr-42")"
+echo OK

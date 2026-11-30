@@ -1,0 +1,13 @@
+#!/usr/bin/env bash
+# scenario: mobile-notify / Flag conflicts with skip-notify
+# level: L1
+# requirement: OpenBot install is opt-in
+set -u
+. "$EVAL_ROOT/evals/_lib/openbot.sh"
+act_as_root
+run_inst --with-openbot --skip-notify
+[ "$IRC" -eq 2 ] || fail "expected exit 2, got $IRC"
+[ ! -s "$INST_LOG" ] || fail "installer ran"
+nothing_installed
+[ -z "$(find "$HOME" -type f 2>/dev/null | head -1)" ] || fail "files were created: $(find "$HOME" -type f | head -3)"
+echo OK

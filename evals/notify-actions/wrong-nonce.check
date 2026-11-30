@@ -1,0 +1,15 @@
+#!/usr/bin/env bash
+# scenario: notify-actions / Wrong nonce
+# level: L2
+# requirement: Answer read from the delivery
+set -u
+. "$EVAL_ROOT/evals/_lib/openbot.sh"
+ob_setup
+read -r w p < <(typed_win pr-42 line)
+ask_pr "$p" "main or develop?" --option main --option develop
+listener_up
+ob_complete 1 "ANSWER 0123456789abcdef0123456789abcdef: main"
+sleep 6
+echo "messages: $(ob_msg_count)"
+[ ! -s "$EVAL_TMP/typed.pr-42" ] || fail "something was typed: $(cat "$EVAL_TMP/typed.pr-42")"
+echo OK

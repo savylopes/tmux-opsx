@@ -1,0 +1,26 @@
+#!/usr/bin/env bash
+# scenario: notify-actions / Cleared at the terminal while pending
+# level: L2
+# requirement: Stale questions are closed in OpenBot
+set -u
+. "$EVAL_ROOT/evals/_lib/openbot.sh"
+ob_setup
+read -r w p < <(typed_win pr-42 line)
+ask_pr "$p" "main or develop?" --option main --option develop
+q=$(ob_event 1)
+jq -n --arg q "$q" '{prompts:[{requestId:"req-1",requiresOpenBot:false,questions:[{id:"q1",header:"opsx",question:$q,options:[{label:"main"},{label:"develop"}]}]}],approvals:[],browserTakeovers:[]}' > "$FO/pending.json"
+out=$(pr_note "$p" 42 --clear); echo "clear: $out"
+grep -q '^ask=' "$(pr_state_dir 42)/state" && fail "setup: ask= not cleared"
+listener_up
+wait_nonempty "$FO/answers.jsonl" 20 || fail "no prompt answer reached the fake API"
+sleep 2
+cat "$FO/answers.jsonl"
+[ "$(wc -l < "$FO/answers.jsonl")" -eq 1 ] || fail "expected exactly one prompt answer"
+grep -q 'req-1' "$FO/answers.jsonl" || fail "answer is for another request"
+grep -qF '(answered elsewhere)' "$FO/answers.jsonl" || fail "answer is not '(answered elsewhere)'"
+grep -q 'prompts/req-1/answer' "$FO/requests.log" || fail "not POSTed to /prompts/req-1/answer"
+# the relay agent echoes it: the delivery ends with that answer
+ob_complete 1 "ANSWER $N: (answered elsewhere)"
+sleep 5
+[ ! -s "$EVAL_TMP/typed.pr-42" ] || fail "something was typed: $(cat "$EVAL_TMP/typed.pr-42")"
+echo OK

@@ -1,0 +1,18 @@
+#!/usr/bin/env bash
+# scenario: opsx-guide / External tools present
+# level: L1
+# requirement: Guide covers external tools
+set -u
+T=$EVAL_ROOT/skills/opsx-guide/tools.md
+[ -s "$T" ] || { echo "FAIL: tools.md missing"; exit 1; }
+bad=0
+for n in openspec /opsx:propose /opsx:apply /opsx:archive graphify OpenBot; do
+  grep -qE "^#{1,4} .*$(printf '%s' "$n" | sed 's/[/.]/\\&/g')" "$T" || { echo "no section for $n"; bad=1; }
+done
+# each section gives an example: at least as many fenced blocks as sections
+secs=$(grep -c '^## ' "$T"); fences=$(( $(grep -c '^```' "$T") / 2 )); echo "sections=$secs examples=$fences"
+[ "$fences" -ge 6 ] || { echo "too few examples"; bad=1; }
+bash "$EVAL_ROOT/tests/test-guide.sh" --check "$EVAL_ROOT" > "$EVAL_TMP/tg.out" 2>&1; rc=$?; echo "tests/test-guide.sh --check rc=$rc"; tail -5 "$EVAL_TMP/tg.out"
+[ "$rc" -eq 0 ] || bad=1
+[ "$bad" -eq 0 ] || { echo FAIL; exit 1; }
+echo OK

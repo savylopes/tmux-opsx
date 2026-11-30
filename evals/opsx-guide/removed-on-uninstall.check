@@ -1,0 +1,11 @@
+#!/usr/bin/env bash
+# scenario: opsx-guide / Removed on uninstall
+# level: L2
+# requirement: Guide skill installed for every agent
+set -u
+. "$EVAL_ROOT/evals/_lib/openbot.sh"
+run_inst >/dev/null; [ -f "$HOME/.agents/skills/opsx-guide/SKILL.md" ] || fail "setup: not installed"
+out=$(install_nt --uninstall); echo "rc=$?"; echo "$out" | tail -5
+[ ! -e "$HOME/.agents/skills/opsx-guide" ] || fail "~/.agents/skills/opsx-guide remains"
+[ ! -e "$HOME/.claude/skills/opsx-guide" ] || fail "~/.claude/skills/opsx-guide remains"
+echo OK

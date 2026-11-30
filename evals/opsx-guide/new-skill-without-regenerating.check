@@ -1,0 +1,14 @@
+#!/usr/bin/env bash
+# scenario: opsx-guide / New skill without regenerating
+# level: L1
+# requirement: Reference stays current
+set -u
+. "$EVAL_ROOT/evals/_lib/guide.sh"; scratch_repo
+bash "$COPY/tests/test-guide.sh" --check "$COPY" >/dev/null 2>&1 || { echo "FAIL: setup: the unmodified copy already fails"; bash "$COPY/tests/test-guide.sh" --check "$COPY" | head; exit 1; }
+mkdir -p "$COPY/skills/new-thing"
+printf -- '---\nname: new-thing\ndescription: A brand new thing for the eval\n---\n# New thing\n' > "$COPY/skills/new-thing/SKILL.md"
+out=$(bash "$COPY/tests/test-guide.sh" --check "$COPY" 2>&1); rc=$?; echo "rc=$rc"; echo "$out" | head -20
+[ "$rc" -ne 0 ] || { echo "FAIL: test passed with a new unregistered skill"; exit 1; }
+echo "$out" | grep -q 'new-thing' || { echo "FAIL: output does not name new-thing"; exit 1; }
+echo "$out" | grep -q 'gen-reference.sh' || { echo "FAIL: output lacks the gen-reference.sh command"; exit 1; }
+echo OK

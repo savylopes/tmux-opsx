@@ -3,12 +3,12 @@
 # level: L2
 # requirement: Answer buttons for a single Claude question
 set -u
-. "$EVAL_ROOT/evals/_lib/actions.sh"
-write_notify_env_reply; start_tmux
+. "$EVAL_ROOT/evals/_lib/openbot.sh"
+ob_setup
 read -r w p < <(new_win fix-x change)
-in='{"hook_event_name":"PreToolUse","tool_name":"AskUserQuestion","tool_input":{"questions":[{"question":"Which parts?","multiSelect":true,"options":[{"label":"api"},{"label":"ui"}]}]}}'
-printf '%s' "$in" | TMUX_PANE=$p bash "$NOTIFY_SH" hook claude-pretool >/dev/null 2>&1; echo "hook rc=$?"
-wait_calls 1 10 || fail "no push (a decision push is still expected)"; sleep 1
-actions_tsv
-[ "$(actions_tsv | awk -F'\t' '$1=="http"' | wc -l)" -eq 0 ] || fail "multi-select question got http actions"
+ask_claude "$p" "Which parts?" true alpha beta
+ob_wait_msgs 1 10 || fail "no relay message"
+ob_text 1
+ob_text 1 | grep -Eq 'ANSWER [0-9a-f]{32}' && fail "the message asks for an ANSWER nonce"
+opts_dump "$w" "$p" | has_32hex && { opts_dump "$w" "$p"; fail "a nonce is recorded"; }
 echo OK

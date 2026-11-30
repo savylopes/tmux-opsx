@@ -1,0 +1,15 @@
+#!/usr/bin/env bash
+# scenario: mobile-notify / Uninstall keeps OpenBot
+# level: L2
+# requirement: Uninstall keeps OpenBot
+set -u
+. "$EVAL_ROOT/evals/_lib/openbot.sh"
+act_as_root; fake_openbot_cmd
+run_inst >/dev/null
+: > "$OBCMD_LOG"
+out=$(install_nt --uninstall); rc=$?; echo "uninstall rc=$rc"; echo "$out" | tail -20
+[ "$rc" -eq 0 ] || fail "exit $rc"
+echo "openbot calls: $(cat "$OBCMD_LOG")"
+grep -q 'uninstall' "$OBCMD_LOG" && fail "openbot was called with uninstall"
+echo "$out" | grep -qi 'openbot uninstall' || fail "output does not say how to remove OpenBot"
+echo OK

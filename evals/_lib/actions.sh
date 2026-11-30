@@ -114,10 +114,14 @@ last_nonce() { actions_tsv | awk -F'\t' '$1=="http"{print $4; exit}' | cut -d: -
 typed_win() {
   local name=$1 kind=$2 show=${3:-} f="$EVAL_TMP/typed.$1" w p
   : > "$f"
+  # The pane runs a copy of cat named like the agent CLI: answers are typed only into an agent CLI.
+  # TYPED_PROC (default claude) names it; "bash" makes the pane look like a shell.
+  local proc=${TYPED_PROC:-claude} bin="$EVAL_TMP/fakebin"; mkdir -p "$bin"
+  [ -e "$bin/$proc" ] || ln -s "$(command -v cat)" "$bin/$proc"
   if [ "$kind" = raw ]; then
-    w=$(TM new-window -d -t s -n "$name" -P -F '#{window_id}' "stty raw -echo; printf '%s\\n' '$show'; exec cat > '$f'" ) || fail "new-window"
+    w=$(TM new-window -d -t s -n "$name" -P -F '#{window_id}' "stty raw -echo; printf '%s\\n' '$show'; exec '$bin/$proc' > '$f'" ) || fail "new-window"
   else
-    w=$(TM new-window -d -t s -n "$name" -P -F '#{window_id}' "stty -echo; exec cat > '$f'") || fail "new-window"
+    w=$(TM new-window -d -t s -n "$name" -P -F '#{window_id}' "stty -echo; exec '$bin/$proc' > '$f'") || fail "new-window"
   fi
   p=$(TM display -p -t "$w" '#{pane_id}')
   TM set-option -w -t "$w" @opsx_change "$name"
