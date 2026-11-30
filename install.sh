@@ -1836,7 +1836,8 @@ openbot_priv() {
 # mktemp -d folder (mode 700, owned by root), checks the copy's sha256 when a
 # hash is pinned or given, and runs the copy, so a same-user process cannot
 # swap the file between the check and the run. Without privilege it prints
-# the command, like openbot_priv.
+# the command, like openbot_priv, and returns 2; a failed run returns 1 (also
+# when the installer itself exits 2).
 openbot_run_installer() {
   local file=$1 user=$2 want="" mode
   if [ -z "${OPSX_OPENBOT_INSTALLER:-}" ]; then want=$OPENBOT_INSTALLER_SHA256
@@ -1862,6 +1863,10 @@ openbot_run_installer() {
     fi
     bash "$d/install-server.sh" --user "$3"
   ' opsx-openbot "$file" "$want" "$user"
+  # 2 means "printed, not run" to the caller; an installer that exits 2 failed.
+  local rc=$?
+  [ "$rc" -ne 2 ] || rc=1
+  return "$rc"
 }
 
 openbot_signed_in() { run_as_owner openbot status 2>/dev/null | grep -q '^Account: [^ ]*@'; }

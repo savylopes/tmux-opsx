@@ -743,13 +743,20 @@ one_line() {
 }
 
 # defuse <text>: the data markers cannot be imitated from inside the event.
-# Unicode dashes become "-", then every run of three or more dashes (spaces
-# between them allowed) becomes "--", so no line of the event can look like
-# "--- end ---" or "--- opsx event ---" in any case or spacing.
+# Invisible characters (soft hyphen, zero-width characters, word joiner, BOM)
+# are removed, Unicode spaces become " " and Unicode dashes "-", then every
+# run of three or more dashes (spaces between them allowed) becomes "--", so
+# no line of the event can look like "--- end ---" or "--- opsx event ---" in
+# any case or spacing.
 defuse() {
-  # U+2010-2015, U+2212, U+FE58, U+FE63, U+FF0D in UTF-8 bytes (any locale; BSD sed has no \x).
+  # UTF-8 bytes, so it works in any locale (BSD sed has no \x).
+  # Invisible: U+00AD, U+180E, U+200B-200D, U+2060, U+FEFF.
+  local z=$'\xc2\xad|\xe1\xa0\x8e|\xe2\x80\x8b|\xe2\x80\x8c|\xe2\x80\x8d|\xe2\x81\xa0|\xef\xbb\xbf'
+  # Spaces: U+00A0, U+2000-200A, U+202F, U+205F, U+3000.
+  local w=$'\xc2\xa0|\xe2\x80[\x80-\x8a]|\xe2\x80\xaf|\xe2\x81\x9f|\xe3\x80\x80'
+  # Dashes: U+2010-2015, U+2212, U+FE58, U+FE63, U+FF0D.
   local d=$'\xe2\x80\x90|\xe2\x80\x91|\xe2\x80\x92|\xe2\x80\x93|\xe2\x80\x94|\xe2\x80\x95|\xe2\x88\x92|\xef\xb9\x98|\xef\xb9\xa3|\xef\xbc\x8d'
-  printf '%s' "$1" | LC_ALL=C sed -E -e "s/$d/-/g" -e 's/-([[:space:]]*-){2,}/--/g'
+  printf '%s' "$1" | LC_ALL=C sed -E -e "s/$z//g" -e "s/$w/ /g" -e "s/$d/-/g" -e 's/-([[:space:]]*-){2,}/--/g'
 }
 
 # event_text <head> <body> <tail>: "<head>\n<body>\n<tail>" (empty parts
@@ -1339,8 +1346,13 @@ handle_answer() {
     claude)
       if [ "$n" -gt 0 ]; then send_keys "$pane" "$n"
       else
-        send_keys "$pane" $((count + 1)) && sleep 0.3 \
-          && pane_runs_agent "$pane" claude "$win" && type_text "$pane" "$text"
+        send_keys "$pane" $((count + 1)) && sleep 0.3 || return 0
+        if pane_runs_agent "$pane" claude "$win"; then type_text "$pane" "$text"
+        else
+          notify_log "answer for ${label:-a push} not typed: pane $pane no longer runs claude after opening the typed-answer field"
+          push_notice "" "" "$label" "${label:+$label: }answer in the terminal" \
+            "The window no longer runs its agent CLI. Nothing was typed."
+        fi
       fi ;;
   esac
   return 0
