@@ -1,0 +1,11 @@
+#!/usr/bin/env bash
+# scenario: project-init / Jest repo
+# level: L1
+# requirement: Coverage config detection
+. "$EVAL_ROOT/evals/_lib/init.sh"
+fake_openspec; mkrepo; printf '{"devDependencies":{"jest":"^29.0.0"}}\n' > package.json
+run_init
+[ -f .opsx/coverage.yaml ] || fail "no coverage.yaml"; cat .opsx/coverage.yaml
+grep -qx 'command: npx jest --coverage --coverageReporters=lcov' .opsx/coverage.yaml || fail "command"
+grep -qx 'report: coverage/lcov.info' .opsx/coverage.yaml || fail "report"
+echo OK

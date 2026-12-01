@@ -1,0 +1,17 @@
+#!/usr/bin/env bash
+# scenario: ops-reviewer / Efficiency step documented
+# level: L1
+# requirement: ops-reviewer checks efficiency
+f="$EVAL_ROOT/agents/opsx-reviewer.md"; [ -f "$f" ] || { echo "no $f"; exit 1; }
+sec=$(awk '/What to check/{p=1} p' "$f")
+miss=""
+chk() { printf '%s' "$sec" | grep -Eiq "$2" || miss="$miss [$1]"; }
+chk efficiency-step '^[0-9]+\. .*efficien'
+chk query-in-loop '(query|network).{0,40}loop'
+chk subprocess '(subprocess|process).{0,60}(loop|item)'
+chk nested-scan 'nested'
+chk whole-file 'memory.*stream|stream.*memory|whole (file|table|response)'
+chk repeated 'repeated work|more than once|once'
+chk unbounded 'unbounded|small (bounded )?constant'
+[ -z "$miss" ] || { echo "missing:$miss"; exit 1; }
+echo OK

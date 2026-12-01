@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # opsx-init.sh — set up the current git repo for tmux-opsx (`opsx init`).
 #
-# Usage: opsx init [--git] [--graphify] [--force config|dev]
+# Usage: opsx init [--git] [--graphify] [--force config|dev|coverage]
 #        opsx init help
 #
 # Steps, in order; each one is skipped when already done:
@@ -13,11 +13,15 @@
 #   graphify   --graphify: `graphify update .` (code graph, no LLM); else a hint
 #   dev        .opsx/dev.yaml from go.mod / .python-version / pyproject.toml /
 #              requirements.txt / .nvmrc / package.json
+#   coverage   .opsx/coverage.yaml (diff coverage for ops-reviewer) for vitest
+#              or jest in package.json, pytest in pyproject.toml /
+#              requirements*.txt, or go.mod; else a hint
 #   docker     warn when docker is missing (never pulls, builds or runs anything)
 #
 #   --git              run `git init` first when not inside a git repo
 #   --graphify         also build the code graph with `graphify update .`
-#   --force <step>     regenerate one step's file: config or dev (may repeat)
+#   --force <step>     regenerate one step's file: config, dev or coverage
+#                      (may repeat)
 #
 # Never overwrites a file it did not just create (except with --force), never
 # stages or commits: it ends with the paths it created or changed and a
@@ -41,12 +45,14 @@ DO_GIT=0
 DO_GRAPHIFY=0
 FORCE_CONFIG=0
 FORCE_DEV=0
+FORCE_COVERAGE=0
 
 set_force() {
   case "$1" in
     config) FORCE_CONFIG=1 ;;
     dev)    FORCE_DEV=1 ;;
-    *) printf 'opsx init: --force takes config or dev, not %s\n' "'$1'" >&2; exit 2 ;;
+    coverage) FORCE_COVERAGE=1 ;;
+    *) printf 'opsx init: --force takes config, dev or coverage, not %s\n' "'$1'" >&2; exit 2 ;;
   esac
 }
 
@@ -54,7 +60,7 @@ while [ $# -gt 0 ]; do
   case "$1" in
     --git)       DO_GIT=1; shift ;;
     --graphify)  DO_GRAPHIFY=1; shift ;;
-    --force)     [ $# -ge 2 ] || { echo "opsx init: --force needs a step: config or dev" >&2; exit 2; }
+    --force)     [ $# -ge 2 ] || { echo "opsx init: --force needs a step: config, dev or coverage" >&2; exit 2; }
                  set_force "$2"; shift 2 ;;
     --force=*)   set_force "${1#--force=}"; shift ;;
     help|-h|--help) usage; exit 0 ;;
@@ -297,6 +303,81 @@ else
       done
       warn_line dev "several toolchains found; using $img, also $others — for a multi-language repo set dockerfile: in .opsx/dev.yaml"
     fi
+  fi
+fi
+
+# ---------- coverage ----------
+# Each detector prints "<tool>|<command>|<report>|<format>" or nothing.
+# Package names match as exact quoted keys, so ts-jest or @vitest/ui do not count.
+cov_detect_go() {
+  [ -f go.mod ] && printf 'go|go test -coverprofile=coverage.out ./...|coverage.out|go\n'
+  return 0
+}
+cov_detect_python() {
+  local f
+  for f in pyproject.toml requirements*.txt; do
+    [ -f "$f" ] || continue
+    if grep -qiE '(^|[^a-z0-9_])pytest' "$f"; then
+      printf 'pytest|pytest --cov --cov-report=xml|coverage.xml|cobertura\n'
+      return 0
+    fi
+  done
+}
+cov_detect_node() {
+  [ -f package.json ] || return 0
+  if grep -qE '"vitest"[[:space:]]*:' package.json; then
+    printf 'vitest|npx vitest run --coverage --coverage.reporter=lcov|coverage/lcov.info|lcov\n'
+  elif grep -qE '"jest"[[:space:]]*:' package.json; then
+    printf 'jest|npx jest --coverage --coverageReporters=lcov|coverage/lcov.info|lcov\n'
+  fi
+}
+
+write_coverage() {
+  local tmp tool cmd report fmt i
+  mkdir -p .opsx || fail_step coverage "cannot create .opsx/"
+  tmp=$(mktemp ".opsx/.coverage.XXXXXX") || fail_step coverage "cannot write in .opsx/"
+  IFS='|' read -r tool cmd report fmt <<<"${COV_FOUND[0]}"
+  {
+    echo "# .opsx/coverage.yaml — diff coverage for ops-reviewer (opsx-coverage.sh), written by opsx init."
+    echo "# Flat key: value lines:"
+    echo "#   command: <shell command>   writes the report (through opsx dev when .opsx/dev.yaml exists)"
+    echo "#   report: <path>             the report, relative to the repo root"
+    echo "#   format: lcov|cobertura|go"
+    echo "#   min: <0-100>               minimum coverage of the changed lines, default 80"
+    echo "#   exclude: <glob>            changed files to ignore; may repeat"
+    echo "# Regenerate: opsx init --force coverage"
+    echo "command: $cmd"
+    echo "report: $report"
+    echo "format: $fmt"
+    echo "min: 80"
+    for ((i = 1; i < ${#COV_FOUND[@]}; i++)); do
+      IFS='|' read -r tool cmd report fmt <<<"${COV_FOUND[$i]}"
+      echo "# also detected: $tool (command: $cmd, report: $report, format: $fmt)"
+    done
+  } > "$tmp" || { rm -f "$tmp"; fail_step coverage "cannot write .opsx/coverage.yaml"; }
+  chmod 644 "$tmp" 2>/dev/null
+  mv -f "$tmp" .opsx/coverage.yaml || { rm -f "$tmp"; fail_step coverage "cannot write .opsx/coverage.yaml"; }
+}
+
+if [ -f .opsx/coverage.yaml ] && [ "$FORCE_COVERAGE" -eq 0 ]; then
+  skip_line coverage ".opsx/coverage.yaml exists"
+else
+  COV_FOUND=()
+  for r in "$(cov_detect_go)" "$(cov_detect_python)" "$(cov_detect_node)"; do
+    [ -n "$r" ] && COV_FOUND+=("$r")
+  done
+  if [ ${#COV_FOUND[@]} -eq 0 ]; then
+    if [ -f .opsx/coverage.yaml ]; then
+      skip_line coverage "no vitest, jest, pytest or go.mod found; .opsx/coverage.yaml left as it is"
+    else
+      skip_line coverage "no vitest, jest, pytest or go.mod found; write .opsx/coverage.yaml by hand (command:, report:, format:) to gate the coverage of changed lines"
+    fi
+  else
+    write_coverage
+    CREATED+=(.opsx/coverage.yaml)
+    IFS='|' read -r tool _ _ fmt <<<"${COV_FOUND[0]}"
+    if [ "$FORCE_COVERAGE" -eq 1 ]; then done_line coverage "created .opsx/coverage.yaml ($tool, format: $fmt, --force coverage)"
+    else done_line coverage "created .opsx/coverage.yaml ($tool, format: $fmt)"; fi
   fi
 fi
 

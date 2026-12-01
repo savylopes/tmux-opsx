@@ -1,0 +1,17 @@
+#!/usr/bin/env bash
+# scenario: diff-coverage / Host run
+# level: L1
+# requirement: Command runs in the project's toolchain
+. "$EVAL_ROOT/evals/_lib/cov.sh"
+mkrepo; mkdir -p .opsx src; nlines 4 > src/a.js
+cat > gen.sh <<'EOS'
+pwd > ran-in.txt
+printf 'SF:src/a.js\nDA:1,1\nDA:2,1\nDA:3,0\nDA:4,1\nend_of_record\n' > lcov.info
+EOS
+printf 'command: sh gen.sh\nreport: lcov.info\nformat: lcov\nmin: 50\n' > .opsx/coverage.yaml
+commit_all
+run_cov --base main
+[ -f ran-in.txt ] || fail "command did not run"
+[ "$(cat ran-in.txt)" = "$(pwd -P)" ] || [ "$(cat ran-in.txt)" = "$(pwd)" ] || fail "ran in $(cat ran-in.txt)"
+echo "$out" | grep -q 'coverage: 3/4 changed lines' || fail "report not read"
+echo OK

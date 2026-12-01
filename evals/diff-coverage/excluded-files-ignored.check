@@ -1,0 +1,12 @@
+#!/usr/bin/env bash
+# scenario: diff-coverage / Excluded files ignored
+# level: L1
+# requirement: Coverage of changed lines
+. "$EVAL_ROOT/evals/_lib/cov.sh"
+mkrepo; mkdir -p .opsx src/generated; nlines 4 > src/generated/g.js
+printf 'SF:src/generated/g.js\nDA:1,0\nDA:2,0\nDA:3,0\nDA:4,0\nend_of_record\n' > lcov.info
+printf 'command: true\nreport: lcov.info\nformat: lcov\nexclude: src/generated/*\n' > .opsx/coverage.yaml
+commit_all
+run_cov --base main
+[ $rc -eq 77 ] || fail "expected exit 77, got $rc"
+echo OK

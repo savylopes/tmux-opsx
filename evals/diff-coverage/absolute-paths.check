@@ -1,0 +1,14 @@
+#!/usr/bin/env bash
+# scenario: diff-coverage / Absolute paths
+# level: L1
+# requirement: Report formats
+. "$EVAL_ROOT/evals/_lib/cov.sh"
+mkrepo; mkdir -p .opsx src; nlines 4 > src/a.js
+P="$(pwd -P)"
+printf 'SF:%s/src/a.js\nDA:1,1\nDA:2,0\nDA:3,1\nDA:4,1\nend_of_record\n' "$P" > lcov.info
+printf 'command: true\nreport: lcov.info\nformat: lcov\n' > .opsx/coverage.yaml
+commit_all
+run_cov --base main
+echo "$out" | grep -qF 'coverage: 3/4 changed lines' || fail "absolute paths did not match"
+echo "$out" | grep -q 'uncovered src/a.js:2-2' || fail "uncovered range missing"
+echo OK

@@ -1,0 +1,13 @@
+#!/usr/bin/env bash
+# scenario: diff-coverage / At minimum
+# level: L1
+# requirement: Threshold exit codes
+. "$EVAL_ROOT/evals/_lib/cov.sh"
+mkrepo; mkdir -p .opsx src; nlines 10 > src/a.js
+i=1; { echo SF:src/a.js; while [ $i -le 10 ]; do h=0; [ $i -le 8 ] && h=1; echo "DA:$i,$h"; i=$((i+1)); done; echo end_of_record; } > lcov.info
+printf 'command: true\nreport: lcov.info\nformat: lcov\nmin: 80\n' > .opsx/coverage.yaml
+commit_all
+run_cov --base main
+[ $rc -eq 0 ] || fail "expected exit 0, got $rc"
+echo "$out" | grep -qF '(80%)' || fail "not 80%"
+echo OK

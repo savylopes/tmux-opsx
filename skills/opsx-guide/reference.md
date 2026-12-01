@@ -41,7 +41,7 @@ Guide to tmux-opsx for an agent that helps the user from outside the opsx window
 
 ### opsx-init
 
-Set up the current git repo for tmux-opsx and OpenSpec: run `opsx init` (openspec init --tools none, openspec/config.yaml with a context: skeleton, graphify-out/ in .gitignore, .opsx/dev.yaml from the detected toolchain, docker check), then replace the context: skeleton with a description written from the actual repo. Never overwrites user files, never commits. Use when the user types /opsx-init, or asks to 'init this repo for opsx', 'set up openspec here', or 'write the openspec context'. Trigger: /opsx-init
+Set up the current git repo for tmux-opsx and OpenSpec: run `opsx init` (openspec init --tools none, openspec/config.yaml with a context: skeleton, graphify-out/ in .gitignore, .opsx/dev.yaml from the detected toolchain, .opsx/coverage.yaml for a detected coverage tool, docker check), then replace the context: skeleton with a description written from the actual repo. Never overwrites user files, never commits. Use when the user types /opsx-init, or asks to 'init this repo for opsx', 'set up openspec here', or 'write the openspec context'. Trigger: /opsx-init
 
 ### opsx-plan
 
@@ -407,7 +407,7 @@ after adding or changing a skill, script, subcommand or agent.
 ```text
 opsx-init.sh — set up the current git repo for tmux-opsx (`opsx init`).
 
-Usage: opsx init [--git] [--graphify] [--force config|dev]
+Usage: opsx init [--git] [--graphify] [--force config|dev|coverage]
        opsx init help
 
 Steps, in order; each one is skipped when already done:
@@ -419,11 +419,15 @@ Steps, in order; each one is skipped when already done:
   graphify   --graphify: `graphify update .` (code graph, no LLM); else a hint
   dev        .opsx/dev.yaml from go.mod / .python-version / pyproject.toml /
              requirements.txt / .nvmrc / package.json
+  coverage   .opsx/coverage.yaml (diff coverage for ops-reviewer) for vitest
+             or jest in package.json, pytest in pyproject.toml /
+             requirements*.txt, or go.mod; else a hint
   docker     warn when docker is missing (never pulls, builds or runs anything)
 
   --git              run `git init` first when not inside a git repo
   --graphify         also build the code graph with `graphify update .`
-  --force <step>     regenerate one step's file: config or dev (may repeat)
+  --force <step>     regenerate one step's file: config, dev or coverage
+                     (may repeat)
 
 Never overwrites a file it did not just create (except with --force), never
 stages or commits: it ends with the paths it created or changed and a
@@ -1078,6 +1082,46 @@ worktree  adds (or reuses) the detached review worktree ../wt-<change> at <sha>.
 
 --repo defaults to the git top level of $PWD. Nothing here pushes, comments or
 switches a branch.
+```
+
+### skills/opsx-run/opsx-coverage.sh
+
+```text
+opsx-coverage.sh — coverage of the lines a change added or modified (diff
+coverage), from the project's own coverage report. Used by ops-reviewer.
+
+Usage:
+  opsx-coverage.sh [--base <ref>] [--root <dir>] [--json]
+  opsx-coverage.sh --help
+
+  --base <ref>   compare HEAD with the merge base of <ref> (default: main,
+                 else master)
+  --root <dir>   the repository (default: the git checkout of the current
+                 directory)
+  --json         print one JSON object instead of the text lines
+
+.opsx/coverage.yaml — flat `key: value` lines, # comments:
+  command: <shell command>   writes the report (run once per call)
+  report: <path>             the report, relative to the root
+  format: lcov|cobertura|go  lcov (SF:/DA:), Cobertura XML, Go cover profile
+  min: <0-100>               minimum percentage, default 80
+  exclude: <glob>            changed files to ignore; may repeat
+Unknown keys are warned about. A missing command/report/format or an
+invalid min exits 2 with the key named.
+
+The command runs through `opsx dev` when .opsx/dev.yaml exists, else with
+`sh -c` in the root. Changed lines come from `git diff -U0 <base>...HEAD`
+(added and modified lines, excluded files dropped). Only changed lines the
+report lists as executable count. Report paths are made relative to the
+root (absolute paths, Cobertura <source> dirs, the Go module prefix).
+
+Output:
+  coverage: <covered>/<executable> changed lines (<pct>%), min <min>
+  uncovered <file>:<a>-<b>        one line per range of uncovered lines
+
+Exit codes: 0 at or above min; 1 below min; 2 usage or config error;
+77 not measurable (no .opsx/coverage.yaml, the command failed, no report,
+the report has no file of the change, no changed line is executable).
 ```
 
 ### skills/opsx-run/opsx-dev.sh

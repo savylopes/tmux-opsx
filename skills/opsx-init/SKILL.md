@@ -1,6 +1,6 @@
 ---
 name: opsx-init
-description: "Set up the current git repo for tmux-opsx and OpenSpec: run `opsx init` (openspec init --tools none, openspec/config.yaml with a context: skeleton, graphify-out/ in .gitignore, .opsx/dev.yaml from the detected toolchain, docker check), then replace the context: skeleton with a description written from the actual repo. Never overwrites user files, never commits. Use when the user types /opsx-init, or asks to 'init this repo for opsx', 'set up openspec here', or 'write the openspec context'. Trigger: /opsx-init"
+description: "Set up the current git repo for tmux-opsx and OpenSpec: run `opsx init` (openspec init --tools none, openspec/config.yaml with a context: skeleton, graphify-out/ in .gitignore, .opsx/dev.yaml from the detected toolchain, .opsx/coverage.yaml for a detected coverage tool, docker check), then replace the context: skeleton with a description written from the actual repo. Never overwrites user files, never commits. Use when the user types /opsx-init, or asks to 'init this repo for opsx', 'set up openspec here', or 'write the openspec context'. Trigger: /opsx-init"
 trigger: /opsx-init
 ---
 
@@ -20,15 +20,16 @@ Set up the repo the user is in, then write its OpenSpec `context:`. Two parts:
 | `/opsx-init --graphify` | also build the code graph (`graphify update .`, no LLM) |
 | `/opsx-init --force config` | regenerate `openspec/config.yaml` (skeleton), then write `context:` |
 | `/opsx-init --force dev` | regenerate `.opsx/dev.yaml` from the toolchain files |
+| `/opsx-init --force coverage` | regenerate `.opsx/coverage.yaml` (vitest, jest, pytest or Go) |
 
-Flags combine and pass straight through to `opsx init`. Only `config` and `dev` are valid for `--force`; reject anything else.
+Flags combine and pass straight through to `opsx init`. Only `config`, `dev` and `coverage` are valid for `--force`; reject anything else.
 
 ## Step 1 — run `opsx init`
 
 Run it from the repo root (or the directory the user named) with exactly the user's flags:
 
 ```bash
-opsx init [--git] [--graphify] [--force config|dev]
+opsx init [--git] [--graphify] [--force config|dev|coverage]
 ```
 
 When `opsx` is not on PATH (e.g. `~/.local/bin` missing from PATH), run the script that ships next to this file instead:
@@ -37,7 +38,7 @@ When `opsx` is not on PATH (e.g. `~/.local/bin` missing from PATH), run the scri
 OPSX_INIT=$(ls ~/.claude/skills/opsx-init/opsx-init.sh ~/.cursor/skills/opsx-init/opsx-init.sh \
   ~/.agents/skills/opsx-init/opsx-init.sh ~/.codex/skills/opsx-init/opsx-init.sh \
   ~/.config/opencode/skills/opsx-init/opsx-init.sh ~/.gemini/skills/opsx-init/opsx-init.sh 2>/dev/null | head -n1)
-bash "$OPSX_INIT" [--git] [--graphify] [--force config|dev]
+bash "$OPSX_INIT" [--git] [--graphify] [--force config|dev|coverage]
 ```
 
 Relay its output to the user: the `✓` (created), `·` (skipped) and `!` (warning) lines and the closing summary with the `git add` line. If it exits non-zero (not a git repo, missing `openspec` CLI, bad `--force` value), show the message and stop — do not write anything yourself. Never run `git add` or `git commit` for the user.

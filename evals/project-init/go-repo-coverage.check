@@ -1,0 +1,11 @@
+#!/usr/bin/env bash
+# scenario: project-init / Go repo coverage
+# level: L1
+# requirement: Coverage config detection
+. "$EVAL_ROOT/evals/_lib/init.sh"
+fake_openspec; mkrepo; printf 'module x\n\ngo 1.22\n' > go.mod
+run_init
+[ -f .opsx/coverage.yaml ] || fail "no coverage.yaml"; cat .opsx/coverage.yaml
+grep -qx 'format: go' .opsx/coverage.yaml || fail "format"
+grep -qx 'report: coverage.out' .opsx/coverage.yaml || fail "report"
+echo OK

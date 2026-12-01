@@ -1,0 +1,10 @@
+#!/usr/bin/env bash
+# scenario: project-init / No coverage tool
+# level: L1
+# requirement: Coverage config detection
+. "$EVAL_ROOT/evals/_lib/init.sh"
+fake_openspec; mkrepo
+run_init
+[ ! -e .opsx/coverage.yaml ] || fail "coverage.yaml exists"
+echo "$out" | grep -q '.opsx/coverage.yaml' || fail "output does not mention .opsx/coverage.yaml"
+echo OK
