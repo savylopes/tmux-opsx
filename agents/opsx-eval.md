@@ -111,6 +111,19 @@ Each check is an **executable** file (`chmod +x`) in any language with a shebang
 
 Pick the lowest level that actually exercises the THEN. Use L3 only when the behaviour is an agent's.
 
+### Budgeted scenarios
+
+A scenario is **budgeted** when it states an input size and a time or memory limit, for example "WHEN 10,000 rows are listed, THEN the response takes under 300 ms". Its check is an L2 check that measures the budget:
+
+1. build the input at the stated size n and at 10n (generate it inside `EVAL_TMP`);
+2. run the scenario at each size 3 times and take the median of 3 (wall time, or peak memory for a memory limit);
+3. fail when the stated limit is exceeded at n, printing the limit and the measured median;
+4. fail when the ratio t(10n)/t(n) is above the ratio the scenario allows, default 20 (more than 20 times slower for 10 times the input points to quadratic growth), printing both medians and the ratio;
+5. do not judge the ratio when t(n) is under 50 ms (timing noise); only the stated limit applies then;
+6. exit 77 with the reason when it cannot build the input (a missing tool, service or data source).
+
+Write no timing check for a scenario without a stated limit: no size and no limit means no performance claim to verify. Words like "fast" or "quickly" alone are not a budget.
+
 ## `evals/eval.yaml`
 
 If `evals/` has no `eval.yaml`, create a minimal one and **flag it** in the report (`CHECKS_CHANGED` and SUMMARY) so the user reviews it:

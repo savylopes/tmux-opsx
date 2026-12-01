@@ -40,10 +40,23 @@ for d in . "$R" "$R/.."; do [ -f "$d/graphify-out/graph.json" ] && { G="$d/graph
 1. **Spec fidelity.** Read `proposal.md`, `design.md`, and `tasks.md`. Every checked task must be reflected in the code. Flag spec drift (claimed done but missing in code).
 2. **Logic and correctness.** Error handling, edge cases, off-by-one, null/empty inputs, race conditions visible in the diff.
 3. **Design alignment.** Implementation matches `design.md` decisions; no unexplained architectural deviations.
-4. **Tests.** If the repo has tests for the changed area, run the smallest relevant suite (`npm test`, `pytest`, `go test ./...`, etc.). Failing tests are P0/P1 findings even if the diff looks fine.
+4. **Tests.** If the repo has tests for the changed area, run the smallest relevant suite (`npm test`, `pytest`, `go test ./...`, etc.). Failing tests are P0/P1 findings even if the diff looks fine. Then gate diff coverage: run `opsx-coverage.sh --base <target>` in the change worktree, as `bash "$COV" --base <target>` (`<target>` is the branch the change merges into, default `main`; locate `$COV` as shown under "Diff coverage" below). It prints `coverage: <covered>/<executable> changed lines (<pct>%), min <min>` and one `uncovered <file>:<a>-<b>` line per range. Map its exit code: exit 1 (below the minimum) is a **P1** finding that quotes the summary line and every uncovered range; exit 77 (not configured or not measurable) is one **P3** note with the reason it printed, and nothing else; exit 0 puts the summary line in your SUMMARY. Exit 2 is a config error in `.opsx/coverage.yaml`: report it as a P2 with the message. If the diff changes `.opsx/coverage.yaml` so that it lowers `min` or adds `exclude` entries, that is a **P1** finding unless `design.md` explains why; the fix for missing coverage is more tests, never a lower bar.
 5. **Maintainability.** Naming, duplication, dead code, missing types/docs where the project expects them, complexity vs design intent.
-6. **Regression risk.** Changes that break existing behavior without updating tests or docs.
-7. **Project review rules.** Resolve the OpenSpec root (`openspec context --json`, `root.path`) and read `<root.path>/openspec/config.yaml` when it exists. Treat its `context` as constraints on the project and apply every entry of `rules.review` as an additional check, with the severity each entry states (default P1). These entries are the project's own gate (for example: evaluate the diff against the client requirements it claims to serve, against a technical requirements document, or against the repository documentation) and are as binding as the checks above. Never copy the config into your report; cite what each entry asks you to cite. No config, or no `rules.review`: skip this step silently.
+6. **Efficiency.** In the changed code, on paths whose input is not bounded by a small constant (rows, files, lines, requests, items the user or the data controls), flag: a query or network call inside a loop (N+1); a subprocess spawned per item in a shell loop (`while read` calling `grep`, `sed`, `jq`, `git` per line); a nested scan over unbounded input (a loop inside a loop over the same or related collections, a lookup by linear search inside a loop); loading a whole file, table or response into memory where streaming fits; repeated work that could be done once (the same parse, query, regex compile or command inside a loop or on every call). Also check the changed code against any input size or budget that `design.md` or a spec states (for example "10,000 rows under 300 ms"). Severity: **P1** when the path is one that `design.md` or a spec marks as hot or budgeted, **P2 otherwise**. Small bounded inputs (a fixed list of options, a handful of config keys, one file per run) get no efficiency finding. Name the pattern, the input that makes it grow, and the line.
+7. **Regression risk.** Changes that break existing behavior without updating tests or docs.
+8. **Project review rules.** Resolve the OpenSpec root (`openspec context --json`, `root.path`) and read `<root.path>/openspec/config.yaml` when it exists. Treat its `context` as constraints on the project and apply every entry of `rules.review` as an additional check, with the severity each entry states (default P1). These entries are the project's own gate (for example: evaluate the diff against the client requirements it claims to serve, against a technical requirements document, or against the repository documentation) and are as binding as the checks above. Never copy the config into your report; cite what each entry asks you to cite. No config, or no `rules.review`: skip this step silently.
+
+### Diff coverage
+
+Locate the coverage script in the installed `opsx-run` skill directories:
+
+```bash
+for d in .claude .cursor .agents .codex .config/opencode .gemini; do
+  [ -f "$HOME/$d/skills/opsx-run/opsx-coverage.sh" ] && { COV="$HOME/$d/skills/opsx-run/opsx-coverage.sh"; break; }
+done
+```
+
+Run it after the tests, from the change worktree. It reads `.opsx/coverage.yaml` (keys `command`, `report`, `format`, `min`, `exclude`), runs the project's coverage command itself (through `opsx dev` when `.opsx/dev.yaml` exists) and counts only the lines the change added or modified. `--json` prints the same result as one object. No script found: treat it as exit 77 with the reason `opsx-coverage.sh not installed`.
 
 Do **not** drive a browser or judge visual polish — that is ops-qa. You may note obvious UI-code bugs (wrong hook, missing render) if visible in source without browser.
 
@@ -73,7 +86,7 @@ VERDICT: PASS | FAIL | SKIP
 CHANGE: <change>
 ROUNDS_HINT: <what still needs a fix, or none>
 FINDINGS:
-- [P0|P1|P2] <id>: <one line> — repro: <steps> — expected: <x> — actual: <y>
+- [P0|P1|P2|P3] <id>: <one line> — repro: <steps> — expected: <x> — actual: <y>
 SUMMARY: <two sentences max>
 ```
 
@@ -83,6 +96,7 @@ SUMMARY: <two sentences max>
 
 P0: broken core behavior, failing tests, spec requirement missing, data loss risk.  
 P1: logic bug, poor error handling on happy path, spec drift, missing test for new behavior.  
-P2: style, minor maintainability, optional polish.
+P2: style, minor maintainability, optional polish.  
+P3: a note, never a defect and never a reason to fail the gate (for example: coverage not configured).
 
 Do not propose code diffs. The applier implements; you only verify.
