@@ -1,0 +1,13 @@
+#!/usr/bin/env bash
+# scenario: diff-coverage / Go profile
+# level: L1
+# requirement: Report formats
+. "$EVAL_ROOT/evals/_lib/cov.sh"
+mkrepo; mkdir -p .opsx x; printf 'module m\n\ngo 1.22\n' > go.mod; nlines 12 > x/y.go
+printf 'mode: set\nm/x/y.go:5.2,8.3 3 0\n' > coverage.out
+printf 'command: true\nreport: coverage.out\nformat: go\n' > .opsx/coverage.yaml
+commit_all
+run_cov --base main
+echo "$out" | grep -qF 'coverage: 0/4 changed lines' || fail "lines 5-8 not counted as 4 uncovered"
+echo "$out" | grep -q 'uncovered x/y.go:5-8' || fail "uncovered 5-8 missing"
+echo OK

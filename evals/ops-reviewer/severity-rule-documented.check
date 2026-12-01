@@ -1,0 +1,12 @@
+#!/usr/bin/env bash
+# scenario: ops-reviewer / Severity rule documented
+# level: L1
+# requirement: Efficiency findings follow stated budgets
+f="$EVAL_ROOT/agents/opsx-reviewer.md"; [ -f "$f" ] || { echo "no $f"; exit 1; }
+l=$(grep -Ei 'efficien' "$f")
+echo "$l"
+echo "$l" | grep -Eiq 'budget' || { echo "no budget mention"; exit 1; }
+echo "$l" | grep -Eq 'P1' || { echo "no P1 mention in efficiency lines"; exit 1; }
+echo "$l" | grep -Eq 'P2' || { echo "no P2 mention in efficiency lines"; exit 1; }
+echo "$l" | grep -Eiq 'hot' || { echo "no hot paths"; exit 1; }
+echo OK

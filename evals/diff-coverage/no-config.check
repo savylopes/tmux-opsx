@@ -1,0 +1,10 @@
+#!/usr/bin/env bash
+# scenario: diff-coverage / No config
+# level: L1
+# requirement: Not configured is not a failure
+. "$EVAL_ROOT/evals/_lib/cov.sh"
+mkrepo; nlines 3 > a.js; commit_all
+run_cov
+[ $rc -eq 77 ] || fail "expected exit 77, got $rc"
+echo "$out" | grep -qi 'not configured' || fail "no 'not configured' message"
+echo OK

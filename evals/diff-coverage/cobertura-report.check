@@ -1,0 +1,19 @@
+#!/usr/bin/env bash
+# scenario: diff-coverage / Cobertura report
+# level: L1
+# requirement: Report formats
+. "$EVAL_ROOT/evals/_lib/cov.sh"
+command -v python3 >/dev/null || { echo "python3 missing"; exit 77; }
+mkrepo; mkdir -p .opsx pkg; nlines 15 > pkg/mod.py
+cat > coverage.xml <<'EOS'
+<?xml version="1.0" ?>
+<coverage><sources><source>.</source></sources><packages><package name="pkg"><classes>
+<class name="mod.py" filename="pkg/mod.py"><lines>
+<line number="11" hits="1"/><line number="12" hits="0"/><line number="13" hits="1"/>
+</lines></class></classes></package></packages></coverage>
+EOS
+printf 'command: true\nreport: coverage.xml\nformat: cobertura\n' > .opsx/coverage.yaml
+commit_all
+run_cov --base main
+echo "$out" | grep -q 'uncovered pkg/mod.py:12-12' || fail "uncovered pkg/mod.py:12-12 missing"
+echo OK

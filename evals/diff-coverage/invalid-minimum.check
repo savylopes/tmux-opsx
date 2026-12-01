@@ -1,0 +1,12 @@
+#!/usr/bin/env bash
+# scenario: diff-coverage / Invalid minimum
+# level: L1
+# requirement: Coverage config file
+. "$EVAL_ROOT/evals/_lib/cov.sh"
+mkrepo; mkdir -p .opsx src; nlines 3 > src/a.js
+printf 'command: true\nreport: lcov.info\nformat: lcov\nmin: 120\n' > .opsx/coverage.yaml
+commit_all
+run_cov
+[ $rc -eq 2 ] || fail "expected exit 2, got $rc"
+echo "$out" | grep -q 'min' || fail "message does not name min"
+echo OK

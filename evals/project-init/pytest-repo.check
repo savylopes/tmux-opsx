@@ -1,0 +1,12 @@
+#!/usr/bin/env bash
+# scenario: project-init / Pytest repo
+# level: L1
+# requirement: Coverage config detection
+. "$EVAL_ROOT/evals/_lib/init.sh"
+fake_openspec; mkrepo; printf '[project]\nname="x"\ndependencies = ["pytest"]\n' > pyproject.toml
+run_init
+[ -f .opsx/coverage.yaml ] || fail "no coverage.yaml"; cat .opsx/coverage.yaml
+grep -qx 'command: pytest --cov --cov-report=xml' .opsx/coverage.yaml || fail "command"
+grep -qx 'report: coverage.xml' .opsx/coverage.yaml || fail "report"
+grep -qx 'format: cobertura' .opsx/coverage.yaml || fail "format"
+echo OK

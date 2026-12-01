@@ -1,0 +1,16 @@
+#!/usr/bin/env bash
+# scenario: ops-eval / Budget checks documented
+# level: L1
+# requirement: Checks for stated performance budgets
+f="$EVAL_ROOT/agents/opsx-eval.md"; [ -f "$f" ] || { echo "no $f"; exit 1; }
+miss=""
+chk() { grep -Eiq "$2" "$f" || miss="$miss [$1]"; }
+chk budgeted 'budget'
+chk n-and-10n '10 ?n|10×n|10x'
+chk median 'median of 3|median of three'
+chk ratio-20 '(ratio.*20|20.*ratio)'
+chk noise-50ms '50 ?ms'
+chk exit77 '77'
+chk no-limit-no-check '(no|without|not).{0,80}(timing check|limit)|without a stated limit'
+[ -z "$miss" ] || { echo "missing in opsx-eval.md:$miss"; exit 1; }
+echo OK

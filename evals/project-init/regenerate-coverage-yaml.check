@@ -1,0 +1,13 @@
+#!/usr/bin/env bash
+# scenario: project-init / Regenerate coverage.yaml
+# level: L1
+# requirement: Force one step
+. "$EVAL_ROOT/evals/_lib/init.sh"
+fake_openspec; mkrepo; printf 'module x\n\ngo 1.22\n' > go.mod
+mkdir .opsx; printf 'command: x\nreport: r\nformat: lcov\nmin: 90\n' > .opsx/coverage.yaml
+run_init --force coverage
+[ $rc -eq 0 ] || fail "exit $rc"
+cat .opsx/coverage.yaml
+grep -qx 'format: go' .opsx/coverage.yaml || fail "format: go missing"
+grep -q 'min: 90' .opsx/coverage.yaml && fail "min: 90 remains"
+echo OK

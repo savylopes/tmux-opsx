@@ -1,0 +1,11 @@
+#!/usr/bin/env bash
+# scenario: project-init / Existing file kept
+# level: L1
+# requirement: Coverage config detection
+. "$EVAL_ROOT/evals/_lib/init.sh"
+fake_openspec; mkrepo; printf 'module x\n\ngo 1.22\n' > go.mod
+mkdir .opsx; printf 'command: x\nreport: r\nformat: lcov\nmin: 90\n' > .opsx/coverage.yaml
+before=$(sha1sum .opsx/coverage.yaml)
+run_init
+[ "$before" = "$(sha1sum .opsx/coverage.yaml)" ] || fail "file changed"
+echo OK

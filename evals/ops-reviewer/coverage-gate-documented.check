@@ -1,0 +1,17 @@
+#!/usr/bin/env bash
+# scenario: ops-reviewer / Coverage gate documented
+# level: L1
+# requirement: ops-reviewer gates diff coverage
+f="$EVAL_ROOT/agents/opsx-reviewer.md"; [ -f "$f" ] || { echo "no $f"; exit 1; }
+grep -q 'opsx-coverage.sh' "$f" || { echo "no opsx-coverage.sh"; exit 1; }
+l=$(grep -Ei 'coverage|exclude|\bmin\b' "$f"); echo "$l"
+miss=""
+chk() { echo "$l" | grep -Eiq "$2" || miss="$miss [$1]"; }
+chk exit1-P1 'P1'
+chk exit77-P3 'P3'
+chk exit77 '77'
+chk summary 'summary'
+chk lowered-min 'min'
+chk exclude 'exclude'
+[ -z "$miss" ] || { echo "missing:$miss"; exit 1; }
+echo OK
