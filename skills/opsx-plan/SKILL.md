@@ -1,6 +1,6 @@
 ---
 name: opsx-plan
-description: "Plan a change before /opsx:propose, in its own tmux window by default (a native fork of this conversation on Claude Code and OpenCode, a summary brief elsewhere, through /fork), or inline in the current session with --here (no tmux needed): frame the task into a goal, scope, acceptance criteria, open questions, decisions and spike candidates; research them within a fixed subagent budget through questions.sh settle and challenge runs (read-only ops-researcher) and user-approved spikes (ops-spike, a proof of concept in a disposable worktree); check the conclusion against every criterion and the scope; ask the user only the residue; write .opsx/plans/<name>.md and a clean HTML plan page published through /expose (plan.sh page), printing the /opsx:propose command only when plan.sh ready passes. Resume with --continue. Works from Claude Code, Cursor CLI, Codex CLI, OpenCode and Gemini CLI. Use when the user types /opsx-plan, or asks to 'plan this before proposing', 'research this task', 'do a spike'. Trigger: /opsx-plan"
+description: "Plan a change before /opsx:propose, in its own tmux window by default (a native fork of this conversation on Claude Code and OpenCode, a summary brief elsewhere, through /fork), or inline in the current session with --here (no tmux needed): frame the task into a goal, scope, acceptance criteria, open questions, decisions and spike candidates; research them within a fixed subagent budget through questions.sh settle and challenge runs (read-only ops-researcher) and user-approved spikes (ops-spike, a proof of concept in a disposable worktree); check the conclusion against every criterion and the scope; ask the user only the residue; write .opsx/plans/<name>.md and a clean HTML plan page published through /expose (plan.sh page), printing the /opsx:propose command only when plan.sh ready passes. Resume with --continue. Works from Claude Code, Cursor CLI, Codex CLI, OpenCode and Gemini CLI. Spikes follow the Spike procedure of /opsx-spike, which runs a single spike without a plan. Use when the user types /opsx-plan, or asks to 'plan this before proposing', 'research this task'. Trigger: /opsx-plan"
 trigger: /opsx-plan
 ---
 
@@ -159,24 +159,12 @@ Batches hold at most 6 items (`questions.sh run new` refuses more). For each bat
 
 #### Spikes
 
-A spike settles a question only running code can answer. Before each spike, check `"$PL" fits '<plan>' 1` and show its plan:
+A spike settles a question only running code can answer. Its steps (the plan fields, the isolation lines, `run | edit | skip`, `spike new`, the `ops-spike` brief per CLI, validation, `spike done` and `spike abort`) are written once, in the `## Spike procedure` of `/opsx-spike`: `$(dirname "$PL")/../opsx-spike/SKILL.md`, the `opsx-spike/` folder next to `opsx-plan/` in the same skill root. Read that section and follow it. For each spike candidate:
 
-- the question and the hypothesis;
-- the files it will write;
-- the command (run through `plan.sh spike exec`);
-- the pass and fail criterion;
-- network: no (default) or yes;
-- the time limit: default 120 s, at most 600 s;
-- the isolation this host enforces: the lines `"$PL" spike probe [--network]` prints (`--network` when the plan asks for network). With `isolation: partial (...)` say plainly which layer is missing and what the command could then do outside its worktree.
-
-Then offer `run | edit | skip` (buttons where the CLI has a question tool). **No spike runs without `run`.** `edit` changes the plan and asks again. `skip` leaves the question `needs-human` with the reason `spike skipped`, and it comes back to the user in step 7.
-
-On `run`:
-
-1. `"$PL" spike new '<plan>' '<id>' [--network] [--timeout S]` creates a detached worktree of `HEAD` outside the repository and prints its path. It refuses past `--max-spikes`.
-2. **Claude Code, Cursor CLI, OpenCode**: start one `ops-spike` subagent with a brief: the approved spike plan, the worktree path, and the exact exec line `<plan.sh> spike exec <plan> <id> -- <command...>`. On Claude Code the `plan.sh` in that line is the absolute path of `~/.claude/skills/opsx-plan/plan.sh` (the guard allows only the plan.sh next to it). On Cursor CLI no hook guards the subagent: only the approval and its instructions do. **Codex CLI, Gemini CLI**: say once that the spike guard does not apply here, then run the spike yourself: write the planned files in the worktree and run the command only through `"$PL" spike exec '<plan>' '<id>' -- <command...>`.
-3. Validate the result: `VERDICT: confirmed|refuted|inconclusive`, its files and exit codes, against the exec log `.opsx/plans/<plan>/spikes/<id>/exec.log`. Each exec there records what was enforced (network, filesystem, sockets, processes, `isolation: full|partial`); with `partial` the spike could have acted outside its worktree, so tell the user. If a spike `.git` file was changed, `spike done` refuses: use `spike abort` and treat the spike as suspect.
-4. `"$PL" spike done '<plan>' '<id>' --verdict <verdict>` copies the files, the exec log and a `result.md` to `.opsx/plans/<plan>/spikes/<id>/` and removes the worktree. Its `## Repository changes` section lists any branch, tag or other ref created, changed or deleted during the spike and any commit in the worktree (also warned about on stderr); it does not undo them. Where Landlock works git is read-only inside an exec, so `git branch`, `git checkout`, `git add` or `git stash` there fails. Show any such change to the user and treat the spike's verdict with suspicion. `"$PL" spike abort '<plan>' '<id>'` removes it without copying. A spike never commits or pushes.
+1. Check `"$PL" fits '<plan>' 1` first. When it does not fit, record the item with `"$PL" uncovered` and start no spike.
+2. Follow the Spike procedure with this plan's name as `<plan>` and the item id as `<id>`. No spike runs without `run`.
+3. On `skip`, the question stays `needs-human` with the reason `spike skipped`, and it comes back to the user in step 7.
+4. After `spike done`, write the `spike:<id>` note and cite the copied files as evidence (below).
 
 The copied files are ordinary `file:` evidence: cite them with `"$QS" cite --`, and a settle run's challengers can attack the answer a spike gave like any other.
 

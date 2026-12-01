@@ -30,7 +30,7 @@ fm(){ awk '/^---$/{n++; next} n==1{print} n>=2{exit}' "$1"; }
 
 # ---------------------------------------------------------------- usage
 out=$("$P" --help); rc=$?
-ok "--help exits 0 and lists every command" '[ $rc -eq 0 ] && for c in new name window note evidence page open status link charge budget estimate fits uncovered continue answer criterion cover attack conformance scope accept ready spike; do printf "%s" "$out" | grep -qE "(^|[ |])$c([ |]|\$)" || { echo "missing $c"; exit 1; }; done'
+ok "--help exits 0 and lists every command" '[ $rc -eq 0 ] && for c in new name window note evidence page open status list link charge budget estimate fits uncovered continue answer criterion cover attack conformance scope accept ready spike; do printf "%s" "$out" | grep -qE "(^|[ |])$c([ |]|\$)" || { echo "missing $c"; exit 1; }; done'
 "$P" bogus >/dev/null 2>&1; rc=$?
 ok "unknown command exits non-zero" '[ $rc -ne 0 ]'
 
@@ -57,6 +57,62 @@ out=$(cd "$R" && "$P" open med-43); rc=$?
 ok "open prints the plan file path" '[ $rc -eq 0 ] && [ "$out" = "$R/.opsx/plans/med-43.md" ]'
 (cd "$R" && "$P" open nope >/dev/null 2>&1); rc=$?
 ok "open of a missing plan exits 1" '[ $rc -eq 1 ]'
+
+# ---------------------------------------------------------------- spike-only plans (add-opsx-spike)
+RS=$(newrepo spk1)
+out=$(cd "$RS" && "$P" new spike-stream --kind spike --source 'spike:can the export stream?'); rc=$?
+MS=$RS/.opsx/plans/spike-stream/meta
+ok "Spike plan created: kind=spike, budget 1, rounds 0, max-spikes 1" '[ $rc -eq 0 ] && [ "$out" = spike-stream ] && grep -qx "kind=spike" "$MS" && grep -qx "budget=1" "$MS" && grep -qx "rounds=0" "$MS" && grep -qx "max_spikes=1" "$MS"'
+ok "Spike plan created: Question, Spike plan, Result in order" '[ "$(grep "^## " "$RS/.opsx/plans/spike-stream.md" | paste -sd "|" -)" = "## Question|## Spike plan|## Result" ]'
+ok "New plan: meta records kind=plan" 'grep -qx "kind=plan" "$R/.opsx/plans/med-43/meta"'
+before=$(cd "$RS" && find .opsx | sort | md5sum)
+(cd "$RS" && "$P" new s --kind spike --source spike:x --max-spikes 2 >/dev/null 2>&1); rc1=$?
+(cd "$RS" && "$P" new s --kind spike --source spike:x --budget 5 >/dev/null 2>&1); rc2=$?
+(cd "$RS" && "$P" new s --kind spike --source spike:x --rounds 1 >/dev/null 2>&1); rc3=$?
+(cd "$RS" && "$P" new s --kind bogus --source spike:x >/dev/null 2>&1); rc4=$?
+ok "Conflicting limits refused: exit 2, no plan created" '[ $rc1 -eq 2 ] && [ $rc2 -eq 2 ] && [ $rc3 -eq 2 ] && [ $rc4 -eq 2 ] && [ ! -e "$RS/.opsx/plans/s" ] && [ ! -e "$RS/.opsx/plans/s.md" ] && [ "$(cd "$RS" && find .opsx | sort | md5sum)" = "$before" ]'
+out=$(cd "$RS" && "$P" new s2 --kind spike --source spike:y --max-spikes 1 --budget 1 --rounds 0); rc=$?
+ok "Spike plan: the spike values themselves are accepted" '[ $rc -eq 0 ] && [ "$out" = s2 ]'
+err=$(cd "$RS" && "$P" new spike-stream --kind spike --source 'spike:can the export stream?' 2>&1 >/dev/null); rc=$?
+ok "Spike plan: the same question again is refused, naming --name" '[ $rc -eq 1 ] && printf "%s" "$err" | grep -q -- "--name"'
+(cd "$RS" && "$P" new legacy --source text:legacy >/dev/null)
+sed -i "/^kind=/d" "$RS/.opsx/plans/legacy/meta"
+out=$(cd "$RS" && "$P" status legacy); rc=$?
+(cd "$RS" && "$P" ready legacy >/dev/null 2>&1); rc2=$?
+ok "Existing plans unchanged: no kind line reads as kind=plan, ready still runs" '[ $rc -eq 0 ] && ! grep -q "^kind=" "$RS/.opsx/plans/legacy/meta" && printf "%s\n" "$out" | grep -qx "kind=plan" && [ $rc2 -eq 1 ]'
+ok "status prints kind=spike for a spike plan" '(cd "$RS" && "$P" status spike-stream) | grep -qx "kind=spike"'
+err=$(cd "$RS" && "$P" ready spike-stream 2>&1); rc=$?
+ok "Ready refused: exit 2, message names /opsx-spike" '[ $rc -eq 2 ] && printf "%s" "$err" | grep -q "/opsx-spike"'
+ok "conformance, continue, page and window refuse a spike plan with exit 2 naming /opsx-spike" 'for c in conformance continue page window; do e=$(cd "$RS" && "$P" $c spike-stream 2>&1); r=$?; [ $r -eq 2 ] && printf "%s" "$e" | grep -q "/opsx-spike" || { echo "$c: $r $e"; exit 1; }; done && grep -qx "budget=1" "$MS"'
+(cd "$RS" && "$P" spike new spike-stream s2 >/dev/null 2>&1); rc=$?
+ok "Second spike refused: s2 on a spike plan exits non-zero, no worktree" '[ $rc -ne 0 ] && [ ! -e "$SROOT/spk1-spike-stream-s2" ] && [ ! -e "$RS/.opsx/plans/spike-stream/spikes/s2" ]'
+(cd "$RS" && "$P" spike new spike-stream s1 >/dev/null && "$P" spike exec spike-stream s1 -- true >/dev/null && "$P" spike "done" spike-stream s1 --verdict confirmed >/dev/null); rc=$?
+(cd "$RS" && "$P" spike new spike-stream s1 >/dev/null 2>&1); rc2=$?
+ok "Spike plan runs its one spike s1, then refuses another" '[ $rc -eq 0 ] && [ $rc2 -ne 0 ] && [ -f "$RS/.opsx/plans/spike-stream/spikes/s1/result.md" ]'
+RL=$(newrepo spk2)
+(cd "$RL" && "$P" new a-plan --source text:a >/dev/null && "$P" new spike-x --kind spike --source spike:x >/dev/null \
+  && "$P" spike new spike-x s1 >/dev/null && "$P" spike exec spike-x s1 -- true >/dev/null && "$P" spike "done" spike-x s1 --verdict confirmed >/dev/null)
+out=$(cd "$RL" && "$P" list --kind spike); rc=$?
+ok "Spike listed with its verdict: one line, for the spike plan" '[ $rc -eq 0 ] && [ "$(printf "%s\n" "$out" | grep -c .)" -eq 1 ] && printf "%s" "$out" | grep -q "^spike-x spike " && printf "%s" "$out" | grep -q "state=done verdict=confirmed"'
+out=$(cd "$RL" && "$P" list); rc=$?
+ok "list: every plan with its kind, plans without state or verdict" '[ $rc -eq 0 ] && [ "$(printf "%s\n" "$out" | grep -c .)" -eq 2 ] && printf "%s\n" "$out" | grep -qE "^a-plan plan [0-9T:Z-]+ text:a$"'
+out=$(cd "$RL" && "$P" list --kind plan)
+ok "list --kind plan: only plans" '[ "$out" = "$(cd "$RL" && "$P" list | grep "^a-plan ")" ]'
+sed -i "s/^created=.*/created=2099-01-01T00:00:00Z/" "$RL/.opsx/plans/a-plan/meta"
+ok "list: newest first" '[ "$(cd "$RL" && "$P" list | head -n1 | cut -d" " -f1)" = a-plan ]'
+(cd "$RL" && "$P" new spike-y --kind spike --source spike:y >/dev/null)
+ok "list: a spike plan with no spike yet shows state=none verdict=-" '(cd "$RL" && "$P" list --kind spike) | grep -q "^spike-y spike .* state=none verdict=-$"'
+mkdir -p "$SP/elsewhere"; printf 'kind=spike\nsource=x\ncreated=2099\n' > "$SP/elsewhere/meta"
+ln -s "$SP/elsewhere" "$RL/.opsx/plans/linked"
+ok "list: a symlinked plan folder is skipped" '! (cd "$RL" && "$P" list) | grep -q "^linked "'
+rm -f "$RL/.opsx/plans/linked"
+(cd "$RL" && "$P" list --kind bogus >/dev/null 2>&1); rc=$?
+ok "list --kind bogus exits 2" '[ $rc -eq 2 ]'
+(cd "$RL" && "$P" new spike-z --kind spike --source spike:z >/dev/null && "$P" spike new spike-z s1 >/dev/null)
+LZ=$RL/.opsx/plans/spike-z/spikes/s1/exec.log
+(cd "$RL" && "$P" spike exec spike-z s1 -- "$P" list >/dev/null 2>&1); rc=$?
+ok "list through spike exec is refused" '[ $rc -eq 2 ] && grep -q "does not run inside a spike exec" "$LZ"'
+(cd "$RL" && "$P" spike abort spike-z s1)
 
 # ---------------------------------------------------------------- 1.2 link, budget, estimate, fits
 printf 'Q1\topen\ttext\tWhere does X write?\nQ2\topen\ttext\tWho owns Y?\n' > "$SP/q.tsv"
@@ -751,6 +807,7 @@ if command -v shellcheck >/dev/null 2>&1; then
 fi
 
 # ---------------------------------------------------------------- 4.1 agent
+ok "Agent definition: description names /opsx-spike and /opsx-plan" 'fm "$AG" | grep "^description:" | grep -q "/opsx-spike" && fm "$AG" | grep "^description:" | grep -q "/opsx-plan"'
 ok "Agent definition: name, six tools, hook names spike-guard.sh" 'fm "$AG" | grep -qx "name: \"ops-spike\"" && fm "$AG" | grep -qx "tools: \[Read, Glob, Grep, Write, Edit, Bash\]" && fm "$AG" | grep -q "matcher: \"Write|Edit|Bash\"" && fm "$AG" | grep -qF "command: \"test \\\"\$(bash \$HOME/.claude/skills/opsx-plan/spike-guard.sh)\\\" = allow || exit 2\"" && fm "$AG" | grep -qx "model: inherit"'
 ok "Agent definition: limits (worktree, spike exec, no commit/push, no unnamed install, no unapproved network)" 'grep -q "Only the brief.s worktree" "$AG" && grep -q "Shell only through \`plan.sh spike exec\`" "$AG" && grep -q "A pipeline goes in a script file" "$AG" && grep -q "No commit and no push" "$AG" && grep -q "No unnamed installs" "$AG" && grep -q "No unapproved network" "$AG"'
 ok "Verdict line documented, followed by files and exit codes" 'grep -qx "VERDICT: confirmed|refuted|inconclusive" "$AG" && grep -qx "files:" "$AG" && grep -q "exit=<code>" "$AG"'
@@ -794,9 +851,14 @@ ok "Derived criteria documented: sources and [derived criterion] confirmed" 'ste
 ok "Conformance documented: challenge A per criterion, no rationale, plan.sh attack" 'step "Conformance check" > "$SP/cf" && grep -q "challenge A (internal)" "$SP/cf" && grep -q "one \*\*fresh\*\* \`ops-researcher\`" "$SP/cf" && grep -q "without your rationale" "$SP/cf" && grep -q "attack" "$SP/cf" && grep -q "scope" "$SP/cf" && grep -q "cover" "$SP/cf"'
 ok "Gate documented: propose only after ready exits 0, else blocking and --continue" 'step "Plan file and ready gate" > "$SP/pf" && grep -q "Only when it exits 0" "$SP/pf" && grep -qxF "/opsx:propose <name> -- plan in .opsx/plans/<name>.md" "$SP/pf" && grep -q "blocking criteria" "$SP/pf" && grep -q -- "--continue" "$SP/pf"'
 ok "Residue documented: needs-human, contested, skipped spikes, accept/research more/out of scope" 'step "Checkpoint 2" > "$SP/c2" && grep -q "needs-human" "$SP/c2" && grep -q "contested" "$SP/c2" && grep -q "skipped spike" "$SP/c2" && grep -q "\`accept\`, \`research more\` or \`out of scope\`" "$SP/c2" && grep -q "not challenged" "$SP/c2"'
-ok "Approval shows the host's isolation (spike probe) before run | edit | skip" 'step Research > "$SP/rs" && grep -q "spike probe \[--network\]" "$SP/rs" && [ "$(grep -n "spike probe" "$SP/rs" | head -n1 | cut -d: -f1)" -lt "$(grep -n "run | edit | skip" "$SP/rs" | head -n1 | cut -d: -f1)" ]'
-ok "Approval documented: plan fields, run | edit | skip, no spike without run" 'step Research > "$SP/rs" && grep -q "hypothesis" "$SP/rs" && grep -q "files it will write" "$SP/rs" && grep -q "pass and fail criterion" "$SP/rs" && grep -q "network" "$SP/rs" && grep -q "default 120 s, at most 600 s" "$SP/rs" && grep -q "\`run | edit | skip\`" "$SP/rs" && grep -q "No spike runs without \`run\`" "$SP/rs" && grep -q "spike skipped" "$SP/rs"'
-ok "Spikes on Codex and Gemini run in the parent after saying the guard does not apply" 'grep -q "\*\*Codex CLI, Gemini CLI\*\*: say once that the spike guard does not apply here" "$SK"'
+# The spike procedure lives in skills/opsx-spike/SKILL.md (## Spike procedure);
+# the plan skill points to it and keeps the fits check and the skip rule.
+SPK=$REPO/skills/opsx-spike/SKILL.md
+sproc(){ awk '$0 == "## Spike procedure" { f = 1; next } f && /^## / { exit } f { print }' "$SPK"; }
+ok "Approval shows the host's isolation (spike probe) before run | edit | skip" 'sproc > "$SP/sp" && grep -q "spike probe \[--network\]" "$SP/sp" && [ "$(grep -n "spike probe" "$SP/sp" | head -n1 | cut -d: -f1)" -lt "$(grep -n "run | edit | skip" "$SP/sp" | head -n1 | cut -d: -f1)" ]'
+ok "Approval documented: plan fields, run | edit | skip, no spike without run" 'sproc > "$SP/sp" && grep -q "hypothesis" "$SP/sp" && grep -q "files it will write" "$SP/sp" && grep -q "pass and fail criterion" "$SP/sp" && grep -q "network" "$SP/sp" && grep -q "default 120 s, at most 600 s" "$SP/sp" && grep -q "\`run | edit | skip\`" "$SP/sp" && grep -q "No spike runs without \`run\`" "$SP/sp" && step Research > "$SP/rs" && grep -q "## Spike procedure" "$SP/rs" && grep -q "opsx-spike/SKILL.md" "$SP/rs" && grep -q "fits .<plan>. 1" "$SP/rs" && grep -q "needs-human" "$SP/rs" && grep -q "spike skipped" "$SP/rs"'
+ok "Spikes on Codex and Gemini run in the parent after saying the guard does not apply" 'sproc | grep -q "\*\*Codex CLI, Gemini CLI\*\*: say once that the spike guard does not apply here"'
+ok "Procedure not duplicated: the plan skill has no ops-spike brief wording" 'sproc | grep -q "the exact exec line" && ! grep -q "the exact exec line" "$SK" && ! grep -q "say once that the spike guard does not apply here" "$SK" && ! grep -q "start one \`ops-spike\` subagent" "$SK"'
 ok "Content documented: header, evidence per item, spike fields, conformance matrix" 'grep -q "\*\*Header\*\*: the source, the linked runs" "$SP/pf" && grep -q "evidence kept" "$SP/pf" && grep -q "hypothesis, command, exit code, verdict and the copied files" "$SP/pf" && grep -q "plan.sh conformance\` matrix" "$SP/pf"'
 ok "Write rule documented: own files only, never openspec new change or /opsx:propose" 'grep -q "^## Write only on command" "$SK" && grep -q "write nothing outside \`.opsx/plans/\`, \`.opsx/questions/\`, the spike worktrees, the plan pages folder and the plan window" "$SK" && grep -q "never run \`openspec new change\` or \`/opsx:propose\` yourself" "$SK"'
 ok "Report documented: path, budget, spikes, matrix, not covered with --continue, propose" 'step Report > "$SP/rp" && grep -q "plan path" "$SP/rp" && grep -q "budget" "$SP/rp" && grep -q "spikes run" "$SP/rp" && grep -q "skipped" "$SP/rp" && grep -q "conformance matrix" "$SP/rp" && grep -q "not-covered item" "$SP/rp" && grep -q -- "--continue" "$SP/rp" && grep -q "propose command" "$SP/rp" && grep -q "the plan page" "$SP/rp"'
@@ -844,6 +906,7 @@ ok "Install: the installed guard allows its own plan.sh only" 'hook2(){ printf "
 ok "Install: other guarded agents still templated (pr-monitor, researcher)" 'grep -qF "$IH/.claude/skills/opsx-pr/monitor-guard.sh" "$IH/.claude/agents/opsx-pr-monitor.md" && grep -qF "$IH/.claude/skills/opsx-questions/webfetch-guard.sh" "$IH/.claude/agents/opsx-researcher.md"'
 mkdir -p "$IH/proj/.opsx/plans/keep" "$IH/.local/state/tmux-opsx/spikes/keep"
 out=$(run_install --uninstall); rc=$?
+ok "Uninstall: opsx-spike folders gone too" 'for d in "${SKILL_DIRS[@]}"; do [ ! -e "$IH/$d/opsx-spike" ] || exit 1; done'
 ok "Uninstall: opsx-plan folders and every ops-spike file gone" '[ $rc -eq 0 ] && [ "$(n_p_dirs)" -eq 0 ] && [ "$(n_s_files)" -eq 0 ] && [ ! -e "$IH/.claude/skills/opsx-plan" ] && [ ! -e "$IH/.claude/agents/opsx-spike.md" ]'
 ok "Uninstall keeps .opsx/plans/ and the spikes state" '[ -d "$IH/proj/.opsx/plans/keep" ] && [ -d "$IH/.local/state/tmux-opsx/spikes/keep" ]'
 rm -rf "$IH"; mkdir -p "$IH"

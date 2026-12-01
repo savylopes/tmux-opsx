@@ -45,7 +45,7 @@ Set up the current git repo for tmux-opsx and OpenSpec: run `opsx init` (openspe
 
 ### opsx-plan
 
-Plan a change before /opsx:propose, in its own tmux window by default (a native fork of this conversation on Claude Code and OpenCode, a summary brief elsewhere, through /fork), or inline in the current session with --here (no tmux needed): frame the task into a goal, scope, acceptance criteria, open questions, decisions and spike candidates; research them within a fixed subagent budget through questions.sh settle and challenge runs (read-only ops-researcher) and user-approved spikes (ops-spike, a proof of concept in a disposable worktree); check the conclusion against every criterion and the scope; ask the user only the residue; write .opsx/plans/<name>.md and a clean HTML plan page published through /expose (plan.sh page), printing the /opsx:propose command only when plan.sh ready passes. Resume with --continue. Works from Claude Code, Cursor CLI, Codex CLI, OpenCode and Gemini CLI. Use when the user types /opsx-plan, or asks to 'plan this before proposing', 'research this task', 'do a spike'. Trigger: /opsx-plan
+Plan a change before /opsx:propose, in its own tmux window by default (a native fork of this conversation on Claude Code and OpenCode, a summary brief elsewhere, through /fork), or inline in the current session with --here (no tmux needed): frame the task into a goal, scope, acceptance criteria, open questions, decisions and spike candidates; research them within a fixed subagent budget through questions.sh settle and challenge runs (read-only ops-researcher) and user-approved spikes (ops-spike, a proof of concept in a disposable worktree); check the conclusion against every criterion and the scope; ask the user only the residue; write .opsx/plans/<name>.md and a clean HTML plan page published through /expose (plan.sh page), printing the /opsx:propose command only when plan.sh ready passes. Resume with --continue. Works from Claude Code, Cursor CLI, Codex CLI, OpenCode and Gemini CLI. Spikes follow the Spike procedure of /opsx-spike, which runs a single spike without a plan. Use when the user types /opsx-plan, or asks to 'plan this before proposing', 'research this task'. Trigger: /opsx-plan
 
 ### opsx-pr
 
@@ -62,6 +62,10 @@ Run an OpenSpec change's apply/verify/eval/review/security/qa/preview/archive li
 ### opsx-settle
 
 Settle questions by alternating answer and challenge rounds: for each open question (from an OpenSpec change, a ticket, a file, free text or the current conversation, confirmed by the user), a read-only ops-researcher answers it, then two independent challengers (A internal: code, specs, tickets, memory, git history; B external: web, upstream docs) try to invalidate the answer in parallel; a successful attack feeds the next round. A question is settled only when both challengers fail with cited sources; after --rounds (default 3) it is contested or needs-human. Writes nothing until the user says so. Works from Claude Code, Cursor CLI, Codex CLI, OpenCode and Gemini CLI. Use when the user types /opsx-settle, or asks to 'settle these questions', 'answer and stress-test this'. Trigger: /opsx-settle
+
+### opsx-spike
+
+Run one spike (a proof of concept: one minimal, user-approved experiment that settles a question only running code can answer) inline in the current session, without a plan and without a tmux window: draft the spike plan (question, hypothesis, files, command, pass and fail criterion, network, time limit), show it with the host's isolation lines, and only after the user picks run create a spike-only plan (plan.sh new --kind spike) and run it in a disposable detached worktree through ops-spike and plan.sh spike exec (sandboxed, network off unless approved). Reports the verdict, the evidence in .opsx/plans/<name>/spikes/s1/, the isolation state and any repository change. Holds the shared Spike procedure that /opsx-plan follows too. /opsx-spike list shows earlier spikes. Works from Claude Code, Cursor CLI, Codex CLI, OpenCode and Gemini CLI. Use when the user types /opsx-spike, or asks to 'do a spike', 'prove that ...', 'build a proof of concept', 'try this quickly'. Trigger: /opsx-spike
 
 ### opsx-task
 
@@ -470,11 +474,11 @@ Exit 3 when the template cannot be read.
 ```text
 plan.sh — deterministic parts of /opsx-plan.
 
-  plan.sh new <name> --source <source> [--budget N] [--rounds N] [--max-spikes N] [--repo <dir>]
+  plan.sh new <name> --source <source> [--kind plan|spike] [--budget N] [--rounds N] [--max-spikes N] [--repo <dir>]
   plan.sh name <name> --source <source> [--repo <dir>]
   plan.sh window <plan> [--open [--cli c] [--model m] [--parent-model m] [--brief-only]] [--repo <dir>]   (brief on stdin)
   plan.sh note <plan> <key> (text on stdin) | evidence <plan> <run>:<qid> <path> <line> <excerpt> | page <plan>
-  plan.sh open|status|budget|conformance|ready <plan> [--repo <dir>]
+  plan.sh open|status|budget|conformance|ready <plan> [--repo <dir>] | list [--kind plan|spike] [--repo <dir>]
   plan.sh link <plan> <run-id> | charge <plan> <n> | fits <plan> <n> [--repo <dir>]
   plan.sh estimate settle|challenge --questions N [--rounds R]
   plan.sh uncovered <plan> <item> <reason> | scope <plan> <item> in|out <reason>
@@ -492,12 +496,18 @@ Names: [A-Za-z0-9-], 1-30 characters. Item, criterion and spike ids:
 current directory, as for questions.sh) goes after the subcommand's
 arguments; from inside a spike worktree the main checkout is used.
 
-new         creates the plan (meta: source, budget, rounds, max_spikes), writes
-            the skeleton plan file with its nine headings, adds .opsx/plans/ to
-            .gitignore once and prints the name. A name another source owns
-            gets -2, -3, ...; the same name with the same source is refused
-            (use /opsx-plan <name> --continue). Defaults: budget 40, rounds 2,
-            max-spikes 3. Exit 2 for an unsafe name.
+new         creates the plan (meta: kind, source, budget, rounds, max_spikes),
+            writes the skeleton plan file with its nine headings, adds
+            .opsx/plans/ to .gitignore once and prints the name. A name another
+            source owns gets -2, -3, ...; the same name with the same source is
+            refused (use /opsx-plan <name> --continue). Defaults: budget 40,
+            rounds 2, max-spikes 3. Exit 2 for an unsafe name.
+            --kind spike (made by /opsx-spike): a spike-only plan with budget 1,
+            rounds 0 and max-spikes 1 (another --budget, --rounds or
+            --max-spikes value exits 2) and a skeleton with ## Question,
+            ## Spike plan and ## Result. Its only spike is s1. conformance,
+            ready, continue, page and window exit 2 on it. A plan without a
+            kind line in its meta is kind=plan.
 name        prints the name `new` would give followed by `new`, or by `exists`
             when a plan of that source already holds it. Writes nothing.
 window      the plan's own tmux window (the only command that runs tmux). It
@@ -531,8 +541,14 @@ page        renders the plan page with plan-page.py from the plan's files and
             missing, not configured or fails, `# local only` and the page's
             file path. No other command renders or publishes.
 open        prints the plan file path; exit 1 when the plan does not exist.
-status      prints the plan: name, source, file, budget line, linked runs,
-            spikes, criteria, not-covered items, out-of-scope items, ready.
+status      prints the plan: name, kind=plan|spike, source, file, budget line,
+            linked runs, spikes, criteria, not-covered items, out-of-scope
+            items, ready.
+list        prints one line per plan of the checkout, newest first:
+            <name> <kind> <created> <source>; a spike plan's line adds
+            state=<open|done|aborted|none> verdict=<v|->. --kind keeps one kind.
+            Reads only each plan's meta and spike.meta; a plan that fails the
+            safety checks (a symlink, a missing meta) is skipped.
 link        links a questions.sh run (.opsx/questions/<run-id>/ must exist).
 charge      records <n> subagents spent outside a linked run (the plan's own
             coverage check).
@@ -1776,7 +1792,7 @@ Run after ops-applier to review security: auth, injection, secrets, unsafe defau
 
 ### ops-spike
 
-Proof-of-concept subagent for /opsx-plan. Writes and runs one minimal, user-approved experiment in a disposable detached git worktree, running commands only through plan.sh spike exec (timeout, network off unless approved). Never commits, pushes or installs unnamed packages. Returns a VERDICT line (confirmed, refuted or inconclusive) followed by the files it wrote and the exit code of each exec.
+Proof-of-concept subagent for /opsx-spike and /opsx-plan. Writes and runs one minimal, user-approved experiment in a disposable detached git worktree, running commands only through plan.sh spike exec (timeout, network off unless approved). Never commits, pushes or installs unnamed packages. Returns a VERDICT line (confirmed, refuted or inconclusive) followed by the files it wrote and the exit code of each exec.
 
 ### Default models (agents/models.conf)
 

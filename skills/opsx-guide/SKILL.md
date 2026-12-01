@@ -91,6 +91,7 @@ you do not know; do not guess.
 | "review PR 42 against its ticket" | `/opsx-review 42` (opsx-review) |
 | "start work on MED-43" | `/opsx-task MED-43` (opsx-task) |
 | "plan this before we propose it" | `/opsx-plan "<task>"` (opsx-plan) |
+| "do a spike", "prove that this works" | `/opsx-spike "<question>"` (opsx-spike, ops-spike) |
 | "answer the open questions of fix-x" | `/opsx-answer fix-x` (opsx-answer, ops-researcher) |
 | "challenge the decisions of fix-x" | `/opsx-challenge fix-x` (opsx-challenge, ops-researcher) |
 | "settle these questions" | `/opsx-settle fix-x` (opsx-settle, ops-researcher) |
@@ -107,7 +108,7 @@ you do not know; do not guess.
 | "security review of fix-x" | ops-security, through `/opsx-run fix-x security` |
 | "check the UI of fix-x" | ops-qa, through `/opsx-run fix-x qa` |
 | "watch PR 42 for events" | ops-pr-monitor, started by the pr-42 window itself |
-| "try this idea quickly" | ops-spike, through `/opsx-plan` (spike candidates) |
+| "try this idea quickly" | ops-spike, through `/opsx-spike` (one spike) or `/opsx-plan` (spike candidates) |
 | "is the phone channel working?" | `opsx notify test` and `opsx notify info` |
 
 ## Safety rules

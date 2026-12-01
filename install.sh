@@ -82,7 +82,10 @@
 #                                   -> ~/.config/opencode/agents/ops-researcher.md (edit, bash,
 #                                      task, todowrite: deny)
 #                                   -> ~/.gemini/agents/opsx-researcher.md (read and web tools only)
-#   8g. /opsx-plan unless --skip-plan:
+#   8g. /opsx-plan and /opsx-spike unless --skip-plan:
+#                                   -> ~/.claude/skills/opsx-spike/SKILL.md  (and the other five
+#                                      skill dirs: the standalone spike skill, next to opsx-plan/
+#                                      because it calls opsx-plan/plan.sh)
 #                                   -> ~/.claude/skills/opsx-plan/  (and the other five skill
 #                                      dirs; plan.sh, plan-page.py, spike-guard.sh, spike-sandbox.py, page-template.md (explain's page template, copied even with --skip-explain); plans live in each repo's
 #                                      git-ignored .opsx/plans/, spike worktrees in
@@ -174,7 +177,7 @@
 #   --skip-pr          Don't install the /opsx-pr skill
 #   --skip-task        Don't install the /opsx-task skill
 #   --skip-questions   Don't install /opsx-answer, /opsx-challenge, /opsx-settle or ops-researcher
-#   --skip-plan        Don't install /opsx-plan or ops-spike
+#   --skip-plan        Don't install /opsx-plan, /opsx-spike or ops-spike
 #   --skip-init        Don't install the opsx command or the /opsx-init skill
 #   --skip-restore     Don't install the session restore hook or the ~/.tmux.conf block
 #   --restore-at-boot  Also start tmux (and the restore) at system start through
@@ -2805,10 +2808,11 @@ if [ "$UNINSTALL" -eq 1 ]; then
            "$GEMINI_AGENTS_DIR/opsx-researcher.md"; do
     if [ -e "$f" ]; then rm -f "$f" && ok "removed $(tilde "$f") (ops-researcher)"; fi
   done
-  # /opsx-plan: the skill folders and every ops-spike agent file; each repo's
+  # /opsx-plan and /opsx-spike: the skill folders and every ops-spike agent file; each repo's
   # .opsx/plans/, ~/.local/state/tmux-opsx/spikes/ and the plan pages in ~/.local/state/tmux-opsx/plans/ are kept.
   while IFS= read -r qroot; do
     if [ -e "$qroot/opsx-plan" ]; then rm -rf "${qroot:?}/opsx-plan" && ok "removed $(tilde "$qroot/opsx-plan")"; fi
+    if [ -e "$qroot/opsx-spike" ]; then rm -rf "${qroot:?}/opsx-spike" && ok "removed $(tilde "$qroot/opsx-spike")"; fi
   done < <(questions_skill_roots)
   for f in "$PREFIX/agents/opsx-spike.md" "$CURSOR_AGENTS_DIR/opsx-spike.md" \
            "$CODEX_AGENTS_DIR/ops-spike.toml" "$OPENCODE_AGENTS_DIR/ops-spike.md" \
@@ -3117,7 +3121,7 @@ if [ "$SKIP_QUESTIONS" -eq 0 ]; then
   install_gemini_readonly_agent "$SRC/agents/opsx-researcher.md" "$GEMINI_AGENTS_DIR/opsx-researcher.md"
   ok "ops-researcher -> $GEMINI_AGENTS_DIR/opsx-researcher.md (Gemini CLI, read and web tools)"
 fi
-# ops-spike (/opsx-plan): Claude Code with the spike-guard.sh hook, Cursor CLI
+# ops-spike (/opsx-spike, /opsx-plan): Claude Code with the spike-guard.sh hook, Cursor CLI
 # without a hook, OpenCode with bash limited to plan.sh spike exec; none for
 # Codex and Gemini, where the parent runs each spike itself.
 if [ "$SKIP_PLAN" -eq 0 ]; then
@@ -3352,12 +3356,13 @@ info ""
 
 # ---------- 8g. /opsx-plan skill ----------
 if [ "$SKIP_PLAN" -eq 1 ]; then
-  step "Skipping /opsx-plan and ops-spike (--skip-plan)"
+  step "Skipping /opsx-plan, /opsx-spike and ops-spike (--skip-plan)"
 else
-  step "Installing the /opsx-plan skill"
+  step "Installing the /opsx-plan and /opsx-spike skills"
   for f in $PLAN_SKILL_FILES; do
     [ -f "$SRC/skills/opsx-plan/$f" ] || die "missing $SRC/skills/opsx-plan/$f — run this script from the repo checkout"
   done
+  [ -f "$SRC/skills/opsx-spike/SKILL.md" ] || die "missing $SRC/skills/opsx-spike/SKILL.md — run this script from the repo checkout"
   # The plan page uses /explain's design from one source: the
   # explain-page-template block of skills/explain/SKILL.md, copied into every
   # opsx-plan folder as page-template.md (with or without --skip-explain).
@@ -3373,6 +3378,9 @@ else
     chmod 644 "$qroot/opsx-plan/page-template.md" 2>/dev/null || true
     chmod +x "$qroot/opsx-plan/plan.sh" "$qroot/opsx-plan/spike-guard.sh" "$qroot/opsx-plan/spike-sandbox.py" || die "cannot chmod +x $qroot/opsx-plan/plan.sh"
     ok "/opsx-plan -> $(tilde "$qroot/opsx-plan") ($(tilde "$qroot"))"
+    # /opsx-spike calls ../opsx-plan/plan.sh, so it goes into the same root.
+    install_file "$SRC/skills/opsx-spike/SKILL.md" "$qroot/opsx-spike/SKILL.md"
+    ok "/opsx-spike -> $(tilde "$qroot/opsx-spike") ($(tilde "$qroot"))"
   done < <(questions_skill_roots)
   rm -f "$PLAN_TPL"
   [ "$SKIP_QUESTIONS" -eq 0 ] || warn "/opsx-plan uses questions.sh and ops-researcher, which --skip-questions left out"
@@ -3763,6 +3771,7 @@ if [ "$SKIP_PLAN" -eq 0 ]; then
     if [ ! -x "$qroot/opsx-plan/plan.sh" ] || [ ! -x "$qroot/opsx-plan/spike-guard.sh" ]; then
       warn "not executable: $qroot/opsx-plan/{plan.sh,spike-guard.sh}"; FAIL=1
     fi
+    if [ -f "$qroot/opsx-spike/SKILL.md" ]; then ok "$(tilde "$qroot/opsx-spike/SKILL.md")"; else warn "missing: $qroot/opsx-spike/SKILL.md"; FAIL=1; fi
   done < <(questions_skill_roots)
   if bash -n "$PREFIX/skills/opsx-plan/plan.sh" 2>/dev/null && bash -n "$PREFIX/skills/opsx-plan/spike-guard.sh" 2>/dev/null; then
     ok "plan.sh and spike-guard.sh parse"
