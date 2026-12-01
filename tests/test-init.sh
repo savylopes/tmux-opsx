@@ -194,6 +194,10 @@ new_repo; printf '[project]\nname = "x"\n[project.optional-dependencies]\ntest =
 ok "Pytest repo" 'grep -qx "command: pytest --cov --cov-report=xml" "$R/$CY" && grep -qx "report: coverage.xml" "$R/$CY" && grep -qx "format: cobertura" "$R/$CY"'
 new_repo; printf 'flask\npytest==8.0\n' > "$R/requirements-dev.txt"; out=$(opsx_in "$R")
 ok "pytest in requirements-dev.txt" 'grep -qx "format: cobertura" "$R/$CY"'
+new_repo; printf '[tool.pytest.ini_options]\naddopts = "-q"\n' > "$R/pyproject.toml"; out=$(opsx_in "$R")
+ok "pytest from [tool.pytest.ini_options]" 'grep -qx "format: cobertura" "$R/$CY"'
+new_repo; printf 'pytest-cov\n' > "$R/requirements.txt"; out=$(opsx_in "$R")
+ok "pytest from pytest-cov alone" 'grep -qx "format: cobertura" "$R/$CY"'
 new_repo; printf 'flask\n' > "$R/requirements.txt"; out=$(opsx_in "$R"); rc=$?
 ok "No coverage tool" '[ $rc -eq 0 ] && [ ! -e "$R/$CY" ] && [[ "$out" == *".opsx/coverage.yaml"* ]] && printf "%s\n" "$out" | grep -q "^· coverage: skipped"'
 go_repo; mkdir -p "$R/.opsx"; printf 'command: make cov\nreport: c.out\nformat: go\nmin: 90\n' > "$R/$CY"; cp "$R/$CY" "$SP/cy.orig"; out=$(opsx_in "$R")

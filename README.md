@@ -628,7 +628,7 @@ A missing `command`, `report` or `format`, or an invalid `min`, exits 2 naming t
 
 ```yaml
 # .opsx/coverage.yaml — bash scripts tested by tests/*.sh, measured with kcov
-command: rm -rf coverage && for t in tests/test-*.sh; do kcov --include-path=skills coverage bash "$t" || exit 1; done
+command: rm -rf coverage && for t in tests/test-*.sh; do kcov --include-path="$PWD/skills" coverage bash "$t" || exit 1; done
 report: coverage/kcov-merged/cobertura.xml
 format: cobertura
 min: 70

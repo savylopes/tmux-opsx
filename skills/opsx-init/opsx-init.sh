@@ -317,7 +317,7 @@ cov_detect_python() {
   local f
   for f in pyproject.toml requirements*.txt; do
     [ -f "$f" ] || continue
-    if grep -qiE '(^|[^a-z0-9_.-])pytest([^a-z0-9_.-]|$)' "$f"; then
+    if grep -qiE '(^|[^a-z0-9_])pytest' "$f"; then
       printf 'pytest|pytest --cov --cov-report=xml|coverage.xml|cobertura\n'
       return 0
     fi

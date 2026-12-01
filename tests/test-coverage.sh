@@ -139,6 +139,24 @@ new_repo; printf 'old1\n' > "$R/src/old.js"; commit_all
 cfg "command: cp $SP/fix-$N cov.info" 'report: cov.info' 'format: lcov'
 cov; ok "deletions only: exits 77" '[ $rc -eq 77 ]'
 
+# Renames: a moved file counts only its edited lines.
+new_repo; for i in $(seq 1 10); do echo "line$i;"; done > "$R/src/ten.js"; commit_all; git -C "$R" branch -qf main HEAD
+git -C "$R" mv src/ten.js src/moved.js; commit_all
+{ echo "SF:src/moved.js"; lcov_da 1 10 0; echo end_of_record; } | fixture
+cfg "command: cp $SP/fix-$N cov.info" 'report: cov.info' 'format: lcov'
+cov; ok "pure rename: no changed line, exits 77" '[ $rc -eq 77 ]'
+sed -i 's/^line5;$/edited5;/' "$R/src/moved.js"; commit_all
+cov; ok "rename plus one edit counts that line only" '[ $rc -eq 1 ] && [[ "$out" == "coverage: 0/1 changed lines (0%), min 80"* ]] && printf "%s\n" "$out" | grep -qx "uncovered src/moved.js:5-5"'
+
+# A path with a space, and an added line that starts with "++ ".
+new_repo; printf 'a;\n++ b;\nc;\n' > "$R/src/my file.js"; lines 2 > "$R/src/z.js"; commit_all
+{ echo "SF:src/my file.js"; lcov_da 1 3 1; echo end_of_record; echo "SF:src/z.js"; lcov_da 1 2 2; echo end_of_record; } | fixture
+cfg "command: cp $SP/fix-$N cov.info" 'report: "cov.info"' 'format: lcov'
+cov; ok "a file name with a space is matched" 'printf "%s\n" "$out" | grep -qx "uncovered src/my file.js:2-3"'
+ok "an added \"++ \" line is not read as a file header" '[[ "$out" == "coverage: 3/5 changed lines (60%), min 80"* ]]'
+cfg 'command: "$0" -c "cp '"$SP/fix-$N"' cov.info"' 'report: cov.info' 'format: lcov'
+cov; ok "a quoted value with inner quotes is kept as written" '[[ "$out" == "coverage: 3/5 changed lines (60%), min 80"* ]]'
+
 # Excluded files ignored.
 new_repo; mkdir -p "$R/src/generated"; lines 4 > "$R/src/generated/g.js"; commit_all
 { echo "SF:src/generated/g.js"; lcov_da 1 4 0; echo end_of_record; } | fixture

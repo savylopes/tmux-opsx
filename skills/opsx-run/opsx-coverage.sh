@@ -98,7 +98,11 @@ while IFS= read -r line || [ -n "$line" ]; do
   val=${trimmed#*:}
   val=${val#"${val%%[![:space:]]*}"}; val=${val%"${val##*[![:space:]]}"}
   if [ "${#val}" -ge 2 ]; then
-    case "$val" in \"*\"|\'*\') val=${val:1:${#val}-2} ;; esac
+    inner=${val:1:${#val}-2}
+    case "$val" in
+      \"*\") [[ "$inner" == *\"* ]] || val=$inner ;;
+      \'*\') [[ "$inner" == *\'* ]] || val=$inner ;;
+    esac
   fi
   case "$key" in
     command) C_COMMAND=$val ;;
@@ -137,15 +141,22 @@ SCRATCH=$(mktemp -d "${TMPDIR:-/tmp}/opsx-coverage.XXXXXX")
 trap 'rm -rf "$SCRATCH"' EXIT
 
 # One "<file>\t<line>" per added or modified line, from the -U0 hunks.
-git -c core.quotepath=off diff -U0 --no-color --no-ext-diff --no-renames \
+# Renames are detected (-M), so a moved file counts only its edited lines.
+# "+++ " is a header only between "diff --git" and the file's first "@@";
+# git ends a name that contains a space with a tab there.
+git -c core.quotepath=off diff -U0 -M --no-color --no-ext-diff \
     --src-prefix=a/ --dst-prefix=b/ "$BASE...HEAD" -- \
   | awk '
-      /^\+\+\+ / {
-        f = substr($0, 5)
-        if (f == "/dev/null") { f = ""; next }
-        sub(/^b\//, "", f); next
+      /^diff --git / { hdr = 1; f = ""; next }
+      hdr && /^\+\+\+ / {
+        f = substr($0, 5); sub(/\t$/, "", f)
+        if (f == "/dev/null") f = ""
+        else sub(/^b\//, "", f)
+        next
       }
-      /^@@ / && f != "" {
+      /^@@ / {
+        hdr = 0
+        if (f == "") next
         h = $3; sub(/^\+/, "", h)
         n = split(h, p, ",")
         start = p[1] + 0; cnt = (n > 1) ? p[2] + 0 : 1
