@@ -12,4 +12,6 @@ n=$(printf '%s' "$t" | tr -cd ',' | wc -c); [ "$n" -eq 5 ] || fail "tools are no
 grep -q 'spike-guard\.sh' "$f" || fail "hook does not name spike-guard.sh"
 for w in 'commit' 'push' 'install' 'network'; do grep -Eiq "$w" "$f" || fail "limit '$w' missing"; done
 grep -Eiq 'plan\.sh.*spike exec|spike exec' "$f" || fail "spike exec limit missing"
+d=$(grep -E '^description:' "$f"); printf '%s' "$d" | grep -q '/opsx-spike' || fail "description lacks /opsx-spike"
+printf '%s' "$d" | grep -q '/opsx-plan' || fail "description lacks /opsx-plan"
 echo OK

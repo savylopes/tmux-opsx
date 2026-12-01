@@ -1,0 +1,17 @@
+#!/usr/bin/env bash
+# scenario: spike-run / Spike listed with its verdict
+# level: L1
+# requirement: List plans and spikes
+set -u
+. "$EVAL_ROOT/evals/_lib/plan.sh"
+mk_repo
+pn regular --source text:x >/dev/null || fail "new plan"
+pn spike-stream --kind spike --source 'spike:can it stream?' >/dev/null || fail "new spike"
+wt=$(P spike new spike-stream s1 | tail -1) || fail "spike new"
+echo hi > "$wt/probe.txt"
+P spike done spike-stream s1 --verdict confirmed >/dev/null 2>&1 || fail "spike done"
+out=$(P list --kind spike) || fail "list exit $?"; echo "$out"
+[ "$(printf '%s\n' "$out" | grep -c .)" -eq 1 ] || fail "expected exactly one line"
+printf '%s\n' "$out" | grep -q '^spike-stream' || fail "line is not the spike plan"
+printf '%s\n' "$out" | grep -q 'verdict=confirmed' || fail "no verdict=confirmed"
+echo OK

@@ -1,0 +1,13 @@
+#!/usr/bin/env bash
+# scenario: spike-run / Conflicting limits refused
+# level: L1
+# requirement: Spike-only plan
+set -u
+. "$EVAL_ROOT/evals/_lib/plan.sh"
+mk_repo
+pn s --kind spike --source spike:x --max-spikes 2 >"$EVAL_TMP/o" 2>&1; rc=$?
+cat "$EVAL_TMP/o"; [ "$rc" -eq 2 ] || fail "expected exit 2, got $rc"
+[ ! -e "$R/.opsx/plans/s" ] && [ ! -e "$R/.opsx/plans/s.md" ] || fail "plan created"
+for o in "--budget 5" "--rounds 1"; do pn s --kind spike --source spike:x $o >/dev/null 2>&1; rc=$?; [ "$rc" -eq 2 ] || fail "$o: expected exit 2, got $rc"; done
+[ ! -e "$R/.opsx/plans/s" ] || fail "plan created"
+echo OK

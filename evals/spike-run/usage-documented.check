@@ -1,0 +1,11 @@
+#!/usr/bin/env bash
+# scenario: spike-run / Usage documented
+# level: L1
+# requirement: Standalone spike command
+set -u
+. "$EVAL_ROOT/evals/_lib/plan.sh"
+F="$EVAL_ROOT/skills/opsx-spike/SKILL.md"; [ -f "$F" ] || fail "skills/opsx-spike/SKILL.md missing"
+for w in '/opsx-spike' '<question>|question' '--network' '--timeout' '--name' 'list'; do need_grep "$F" "$w" "usage names '$w'"; done
+need_grep "$F" '(runs|run)[^.]*(in the calling session|inline)' "runs in the calling session"
+need_grep "$F" '(without|no)[^.]*(tmux )?window' "no window"
+echo OK

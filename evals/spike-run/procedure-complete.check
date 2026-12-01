@@ -1,0 +1,15 @@
+#!/usr/bin/env bash
+# scenario: spike-run / Procedure complete
+# level: L1
+# requirement: Shared spike procedure
+set -u
+. "$EVAL_ROOT/evals/_lib/plan.sh"
+F="$EVAL_ROOT/skills/opsx-spike/SKILL.md"; [ -f "$F" ] || fail "skills/opsx-spike/SKILL.md missing"
+grep -qx '## Spike procedure' "$F" || fail "no '## Spike procedure' heading"
+P=$(sed -n '/^## Spike procedure/,${/^## Spike procedure/!{/^## /q};p}' "$F")
+[ -n "$P" ] || fail "empty section"
+for w in 'hypothesis' 'files' 'command' 'criterion' 'network' 'spike probe' 'run \| edit \| skip' 'spike new' 'ops-spike' 'Claude Code' 'Cursor CLI' 'OpenCode' 'Codex CLI' 'Gemini CLI' 'exec\.log' 'spike done' 'spike abort' '## Repository changes'; do
+  printf '%s\n' "$P" | grep -Eq -- "$w" || fail "procedure lacks '$w'"
+done
+printf '%s\n' "$P" | grep -Eq 'spike exec' || fail "exec line missing"
+echo OK

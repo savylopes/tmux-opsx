@@ -1,0 +1,12 @@
+#!/usr/bin/env bash
+# scenario: spike-run / Report documented
+# level: L1
+# requirement: Spike result reported
+set -u
+. "$EVAL_ROOT/evals/_lib/plan.sh"
+F="$EVAL_ROOT/skills/opsx-spike/SKILL.md"; [ -f "$F" ] || fail "skills/opsx-spike/SKILL.md missing"
+R=$(sed -n '/^## Report/,/^## [^R]/p' "$F"); [ -n "$R" ] || fail "no Report section"
+for w in 'verdict' '\.opsx/plans/<name>/spikes/s1/' 'isolation' 'partial' 'repository change|Repository changes' 'skip'; do
+  printf '%s\n' "$R" | grep -Eiq -- "$w" || fail "report lacks '$w'"
+done
+echo OK

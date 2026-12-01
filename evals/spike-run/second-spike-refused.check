@@ -1,0 +1,14 @@
+#!/usr/bin/env bash
+# scenario: spike-run / Second spike refused
+# level: L1
+# requirement: Plan-only commands refuse spike plans
+set -u
+. "$EVAL_ROOT/evals/_lib/plan.sh"
+mk_repo
+pn spike-stream --kind spike --source 'spike:x' >/dev/null || fail "new"
+wl=$(git -C "$R" worktree list | wc -l)
+P spike new spike-stream s2 >"$EVAL_TMP/o" 2>&1; rc=$?; cat "$EVAL_TMP/o"
+[ "$rc" -ne 0 ] || fail "expected non-zero exit"
+[ "$(git -C "$R" worktree list | wc -l)" -eq "$wl" ] || fail "worktree registered"
+[ ! -d "$XDG_STATE_HOME/tmux-opsx/spikes" ] || [ -z "$(ls -A "$XDG_STATE_HOME/tmux-opsx/spikes")" ] || fail "worktree dir created"
+echo OK
