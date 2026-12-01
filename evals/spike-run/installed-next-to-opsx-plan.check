@@ -1,0 +1,13 @@
+#!/usr/bin/env bash
+# scenario: spike-run / Installed next to opsx-plan
+# level: L2
+# requirement: Spike skill installed with the plan skill
+set -u
+. "$EVAL_ROOT/evals/_lib/plan.sh"
+. "$EVAL_ROOT/evals/_lib/install.sh"
+run_install >"$EVAL_TMP/inst.log" 2>&1 || { tail -20 "$EVAL_TMP/inst.log"; fail "install exit $?"; }
+[ -f "$HOME/.claude/skills/opsx-spike/SKILL.md" ] || fail "opsx-spike SKILL.md missing"
+[ -f "$HOME/.claude/skills/opsx-plan/plan.sh" ] || fail "opsx-plan/plan.sh missing"
+run_install --uninstall >"$EVAL_TMP/un.log" 2>&1 || fail "uninstall exit $?"
+f=$(find "$HOME" -name 'opsx-spike' -type d 2>/dev/null); [ -z "$f" ] || fail "uninstall left: $f"
+echo OK

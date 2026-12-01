@@ -1,0 +1,14 @@
+#!/usr/bin/env bash
+# scenario: spike-run / Existing plans unchanged
+# level: L1
+# requirement: Spike-only plan
+set -u
+. "$EVAL_ROOT/evals/_lib/plan.sh"
+mk_repo
+pn old --source text:x >/dev/null || fail "new"
+m="$R/.opsx/plans/old/meta"; grep -v '^kind=' "$m" > "$m.n" && mv "$m.n" "$m"
+grep -q '^kind' "$m" && fail "kind line still present"
+out=$(P status old) || fail "status exit $?"; echo "$out"
+printf '%s\n' "$out" | grep -qx 'kind=plan' || fail "status does not report kind=plan"
+printf '%s\n' "$out" | grep -q 'budget=40' || fail "budget line changed"
+echo OK

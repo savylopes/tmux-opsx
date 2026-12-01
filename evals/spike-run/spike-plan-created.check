@@ -1,0 +1,17 @@
+#!/usr/bin/env bash
+# scenario: spike-run / Spike plan created
+# level: L1
+# requirement: Spike-only plan
+set -u
+. "$EVAL_ROOT/evals/_lib/plan.sh"
+mk_repo
+pn spike-stream --kind spike --source 'spike:can the export stream?' >/dev/null || fail "new exit $?"
+m="$R/.opsx/plans/spike-stream/meta"; [ -f "$m" ] || fail "meta missing"
+for kv in kind=spike budget=1 rounds=0 max_spikes=1; do grep -qx "$kv" "$m" || fail "meta lacks $kv: $(cat "$m")"; done
+f="$R/.opsx/plans/spike-stream.md"; [ -f "$f" ] || fail "plan file missing"
+last=0
+for h in Question 'Spike plan' Result; do
+  n=$(grep -nx "## $h" "$f" | head -1 | cut -d: -f1); [ -n "$n" ] || fail "heading '## $h' missing"
+  [ "$n" -gt "$last" ] || fail "'## $h' out of order"; last=$n
+done
+echo OK

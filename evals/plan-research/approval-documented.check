@@ -5,7 +5,12 @@
 set -u
 . "$EVAL_ROOT/evals/_lib/plan.sh"
 need_skill
-for w in 'hypothesis' 'files' 'command' 'pass' 'network' '120' '600' 'run \| edit \| skip|run, edit|`run`' 'skip'; do need_grep "$SKILL" "$w" "spike approval '$w'"; done
-need_grep "$SKILL" '(no|without)[^.]*spike[^.]*run|spike[^.]*(only|without)[^.]*`?run`?|never[^.]*spike' "no spike without run"
+SP="$EVAL_ROOT/skills/opsx-spike/SKILL.md"; [ -f "$SP" ] || fail "opsx-spike SKILL.md missing"
+PROC=$(sed -n '/^## Spike procedure/,${/^## Spike procedure/!{/^## /q};p}' "$SP"); [ -n "$PROC" ] || fail "no Spike procedure section"
+printf '%s\n' "$PROC" > "$EVAL_TMP/proc.md"
+for w in 'hypothesis' 'files' 'command' 'pass' 'network' '120' '600' 'run \| edit \| skip|run, edit|`run`' 'skip'; do need_grep "$EVAL_TMP/proc.md" "$w" "spike approval '$w'"; done
+need_grep "$EVAL_TMP/proc.md" '(no|without)[^.]*spike[^.]*run|spike[^.]*(only|without)[^.]*`?run`?|never[^.]*spike' "no spike without run"
 need_grep "$SKILL" 'spike skipped' "needs-human reason 'spike skipped'"
+need_grep "$SKILL" 'opsx-spike' "plan skill points to the spike procedure"
+need_grep "$SKILL" 'fits' "plan skill keeps fits check"
 echo OK

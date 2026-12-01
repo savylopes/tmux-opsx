@@ -1,0 +1,9 @@
+#!/usr/bin/env bash
+# scenario: spike-run / Nothing created before run
+# level: L1
+# requirement: Spike plan drafted before anything runs
+set -u
+. "$EVAL_ROOT/evals/_lib/plan.sh"
+F="$EVAL_ROOT/skills/opsx-spike/SKILL.md"; [ -f "$F" ] || fail "skills/opsx-spike/SKILL.md missing"
+grep -Eiq 'plan\.sh new`? and `?spike new`? run only after the user chose `?run' "$F" || fail "SKILL.md does not say plan.sh new and spike new run only after the user chose run"
+echo OK

@@ -1,0 +1,15 @@
+#!/usr/bin/env bash
+# scenario: spike-run / Ready refused
+# level: L1
+# requirement: Plan-only commands refuse spike plans
+set -u
+. "$EVAL_ROOT/evals/_lib/plan.sh"
+mk_repo
+pn spike-stream --kind spike --source 'spike:x' >/dev/null || fail "new"
+for c in ready conformance continue page window; do
+  out=$(P $c spike-stream 2>&1); rc=$?
+  [ "$rc" -eq 2 ] || fail "$c: expected exit 2, got $rc ($out)"
+  printf '%s' "$out" | grep -q '/opsx-spike' || fail "$c: message lacks /opsx-spike: $out"
+done
+P status spike-stream | grep -qx 'kind=spike' || fail "status lacks kind=spike"
+echo OK

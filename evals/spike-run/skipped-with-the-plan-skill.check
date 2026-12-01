@@ -1,0 +1,11 @@
+#!/usr/bin/env bash
+# scenario: spike-run / Skipped with the plan skill
+# level: L2
+# requirement: Spike skill installed with the plan skill
+set -u
+. "$EVAL_ROOT/evals/_lib/plan.sh"
+. "$EVAL_ROOT/evals/_lib/install.sh"
+run_install --skip-plan >"$EVAL_TMP/inst.log" 2>&1 || { tail -20 "$EVAL_TMP/inst.log"; fail "install exit $?"; }
+f=$(find "$HOME" -name 'opsx-spike' -path '*skills*' 2>/dev/null); [ -z "$f" ] || fail "opsx-spike present: $f"
+[ ! -d "$HOME/.claude/skills/opsx-plan" ] || fail "opsx-plan installed despite --skip-plan"
+echo OK

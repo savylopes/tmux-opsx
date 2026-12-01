@@ -1,0 +1,16 @@
+#!/usr/bin/env bash
+# scenario: plan-research / Procedure not duplicated
+# level: L1
+# requirement: Plan skill does not restate the spike procedure
+set -u
+. "$EVAL_ROOT/evals/_lib/plan.sh"
+need_skill
+A="$EVAL_ROOT/agents/opsx-spike.md"; S="$EVAL_ROOT/skills/opsx-spike/SKILL.md"
+[ -f "$S" ] || fail "opsx-spike SKILL.md missing"
+# the per-CLI exec-line instruction of the procedure, as written in the spike skill
+grep -Eq 'Claude Code, Cursor CLI, OpenCode\*\*: start one `ops-spike` subagent|spike exec <plan> <id> -- <command' "$S" || fail "reference wording not found in spike skill (check outdated)"
+for pat in 'spike exec <plan> <id> --' 'start one `?ops-spike`? subagent' 'absolute path of' 'guard does not apply'; do
+  grep -Eq -- "$pat" "$SKILL" && fail "plan skill restates '$pat'"
+done
+grep -q 'opsx-spike' "$SKILL" || fail "plan skill does not point to opsx-spike"
+echo OK

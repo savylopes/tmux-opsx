@@ -1,11 +1,11 @@
 #!/usr/bin/env bash
 # plan.sh — deterministic parts of /opsx-plan.
 #
-#   plan.sh new <name> --source <source> [--budget N] [--rounds N] [--max-spikes N] [--repo <dir>]
+#   plan.sh new <name> --source <source> [--kind plan|spike] [--budget N] [--rounds N] [--max-spikes N] [--repo <dir>]
 #   plan.sh name <name> --source <source> [--repo <dir>]
 #   plan.sh window <plan> [--open [--cli c] [--model m] [--parent-model m] [--brief-only]] [--repo <dir>]   (brief on stdin)
 #   plan.sh note <plan> <key> (text on stdin) | evidence <plan> <run>:<qid> <path> <line> <excerpt> | page <plan>
-#   plan.sh open|status|budget|conformance|ready <plan> [--repo <dir>]
+#   plan.sh open|status|budget|conformance|ready <plan> [--repo <dir>] | list [--kind plan|spike] [--repo <dir>]
 #   plan.sh link <plan> <run-id> | charge <plan> <n> | fits <plan> <n> [--repo <dir>]
 #   plan.sh estimate settle|challenge --questions N [--rounds R]
 #   plan.sh uncovered <plan> <item> <reason> | scope <plan> <item> in|out <reason>
@@ -23,12 +23,18 @@
 # current directory, as for questions.sh) goes after the subcommand's
 # arguments; from inside a spike worktree the main checkout is used.
 #
-# new         creates the plan (meta: source, budget, rounds, max_spikes), writes
-#             the skeleton plan file with its nine headings, adds .opsx/plans/ to
-#             .gitignore once and prints the name. A name another source owns
-#             gets -2, -3, ...; the same name with the same source is refused
-#             (use /opsx-plan <name> --continue). Defaults: budget 40, rounds 2,
-#             max-spikes 3. Exit 2 for an unsafe name.
+# new         creates the plan (meta: kind, source, budget, rounds, max_spikes),
+#             writes the skeleton plan file with its nine headings, adds
+#             .opsx/plans/ to .gitignore once and prints the name. A name another
+#             source owns gets -2, -3, ...; the same name with the same source is
+#             refused (use /opsx-plan <name> --continue). Defaults: budget 40,
+#             rounds 2, max-spikes 3. Exit 2 for an unsafe name.
+#             --kind spike (made by /opsx-spike): a spike-only plan with budget 1,
+#             rounds 0 and max-spikes 1 (another --budget, --rounds or
+#             --max-spikes value exits 2) and a skeleton with ## Question,
+#             ## Spike plan and ## Result. Its only spike is s1. conformance,
+#             ready, continue, page and window exit 2 on it. A plan without a
+#             kind line in its meta is kind=plan.
 # name        prints the name `new` would give followed by `new`, or by `exists`
 #             when a plan of that source already holds it. Writes nothing.
 # window      the plan's own tmux window (the only command that runs tmux). It
@@ -62,8 +68,14 @@
 #             missing, not configured or fails, `# local only` and the page's
 #             file path. No other command renders or publishes.
 # open        prints the plan file path; exit 1 when the plan does not exist.
-# status      prints the plan: name, source, file, budget line, linked runs,
-#             spikes, criteria, not-covered items, out-of-scope items, ready.
+# status      prints the plan: name, kind=plan|spike, source, file, budget line,
+#             linked runs, spikes, criteria, not-covered items, out-of-scope
+#             items, ready.
+# list        prints one line per plan of the checkout, newest first:
+#             <name> <kind> <created> <source>; a spike plan's line adds
+#             state=<open|done|aborted|none> verdict=<v|->. --kind keeps one kind.
+#             Reads only each plan's meta and spike.meta; a plan that fails the
+#             safety checks (a symlink, a missing meta) is skipped.
 # link        links a questions.sh run (.opsx/questions/<run-id>/ must exist).
 # charge      records <n> subagents spent outside a linked run (the plan's own
 #             coverage check).
@@ -182,6 +194,7 @@ COPY_COUNT_MAX=2000
 if [[ ${OPSX_SPIKE_COPY_COUNT_MAX:-} =~ ^[0-9]{1,4}$ ]] && [ "$OPSX_SPIKE_COPY_COUNT_MAX" -lt "$COPY_COUNT_MAX" ]; then
   COPY_COUNT_MAX=$OPSX_SPIKE_COPY_COUNT_MAX
 fi
+SPIKE_SECTIONS=("Question" "Spike plan" "Result")
 SECTIONS=("Goal and scope" "Decisions" "Answers" "Spikes" "Conformance" "Found out of scope" "User answers" "Not covered" "Risks and notes for the proposal")
 TMPF=""
 SCRATCH=""
@@ -335,7 +348,7 @@ read_stdin_text() {
 }
 
 # ---------------------------------------------------------------------------
-# new / open / status
+# new / open / status / list
 
 skeleton() {
   local name=$1 source=$2 s
@@ -346,6 +359,29 @@ skeleton() {
   for s in "${SECTIONS[@]}"; do
     printf '\n## %s\n\n' "$s"
   done
+}
+
+# spike_skeleton <name> <source>: the plan file of a spike-only plan.
+spike_skeleton() {
+  local name=$1 source=$2 s
+  printf '# Spike: %s\n\n' "$name"
+  printf 'source: %s\n' "$source"
+  printf 'kind: spike (made by /opsx-spike)\n'
+  for s in "${SPIKE_SECTIONS[@]}"; do
+    printf '\n## %s\n\n' "$s"
+  done
+}
+
+# kind_of <plan dir>: its kind (plan when its meta has no kind line).
+kind_of() {
+  case "$(meta_get "$1" kind)" in spike) printf 'spike' ;; *) printf 'plan' ;; esac
+}
+# plan_kind: the kind of the plan in $PD.
+plan_kind() { kind_of "$PD"; }
+
+# not_spike <command>: exit 2 when the plan in $PD is a spike-only plan.
+not_spike() {
+  [ "$(plan_kind)" != spike ] || die "$1: $(basename -- "$PD") is a spike (made by /opsx-spike); this command is for plans."
 }
 
 # free_name <name> <source>: sets FN_NAME to the name `new` gives and FN_STATE
@@ -393,18 +429,28 @@ cmd_name() {
 
 cmd_new() {
   split_args "$@"; set -- "${ARGS[@]+"${ARGS[@]}"}"
-  local name="" source="" budget=40 rounds=2 maxs=3
+  local name="" source="" budget=40 rounds=2 maxs=3 kind=plan
+  local set_b="" set_r="" set_m=""
   while [ $# -gt 0 ]; do
     case "$1" in
       --source) [ $# -ge 2 ] || die "--source needs a value."; source=$2; shift 2 ;;
-      --budget) [ $# -ge 2 ] || die "--budget needs a number."; budget=$2; shift 2 ;;
-      --rounds) [ $# -ge 2 ] || die "--rounds needs a number."; rounds=$2; shift 2 ;;
-      --max-spikes) [ $# -ge 2 ] || die "--max-spikes needs a number."; maxs=$2; shift 2 ;;
+      --kind) [ $# -ge 2 ] || die "--kind needs plan or spike."; kind=$2; shift 2 ;;
+      --budget) [ $# -ge 2 ] || die "--budget needs a number."; budget=$2; set_b=$2; shift 2 ;;
+      --rounds) [ $# -ge 2 ] || die "--rounds needs a number."; rounds=$2; set_r=$2; shift 2 ;;
+      --max-spikes) [ $# -ge 2 ] || die "--max-spikes needs a number."; maxs=$2; set_m=$2; shift 2 ;;
       -h|--help) help ;;
       -*) die "new: unknown option $1" ;;
       *) [ -z "$name" ] || die "new: one name only."; name=$1; shift ;;
     esac
   done
+  case "$kind" in plan|spike) ;; *) die "--kind must be plan or spike." ;; esac
+  if [ "$kind" = spike ]; then
+    # A spike-only plan has exactly one spike: budget 1, rounds 0, max-spikes 1.
+    [ -z "$set_b" ] || [ "$set_b" = 1 ] || die "a spike plan has budget 1 (--budget $set_b refused)."
+    [ -z "$set_r" ] || [ "$set_r" = 0 ] || die "a spike plan has rounds 0 (--rounds $set_r refused)."
+    [ -z "$set_m" ] || [ "$set_m" = 1 ] || die "a spike plan has max-spikes 1 (--max-spikes $set_m refused)."
+    budget=1; rounds=0; maxs=1
+  fi
   [[ $name =~ $NAME_RE ]] || die "invalid plan name '$name' (use [A-Za-z0-9-], 1-30 characters)."
   source=$(one_line "$source")
   [ -n "$source" ] || die "new: --source is required (ticket:<KEY>, change:<name>, file:<path>, text:<...>, conversation)."
@@ -417,15 +463,22 @@ cmd_new() {
   free_name "$name" "$source"
   cand=$FN_NAME
   if [ "$FN_STATE" = exists ]; then
+    if [ "$kind" = spike ]; then
+      fail "spike '$cand' already exists for source $source; see its result with plan.sh status $cand, or run /opsx-spike again with --name <new name>."
+    fi
     fail "plan '$cand' already exists for source $source; resume it with /opsx-plan $cand --continue."
   fi
   mkdir -p "$base/$cand/answers" "$base/$cand/spikes" || die "cannot create $base/$cand"
   : > "$base/$cand/runs"; : > "$base/$cand/charges"; : > "$base/$cand/uncovered.tsv"
   : > "$base/$cand/criteria.tsv"; : > "$base/$cand/cover.tsv"; : > "$base/$cand/attacks.tsv"
   : > "$base/$cand/scope.tsv"; : > "$base/$cand/accepted"
-  skeleton "$cand" "$source" > "$base/$cand.md"
-  { printf 'source=%s\nbudget=%s\nrounds=%s\nmax_spikes=%s\ncreated=%s\n' \
-      "$source" "$budget" "$rounds" "$maxs" "$(date -u +%Y-%m-%dT%H:%M:%SZ)"; } > "$base/$cand/meta.tmp" \
+  if [ "$kind" = spike ]; then
+    spike_skeleton "$cand" "$source" > "$base/$cand.md"
+  else
+    skeleton "$cand" "$source" > "$base/$cand.md"
+  fi
+  { printf 'kind=%s\nsource=%s\nbudget=%s\nrounds=%s\nmax_spikes=%s\ncreated=%s\n' \
+      "$kind" "$source" "$budget" "$rounds" "$maxs" "$(date -u +%Y-%m-%dT%H:%M:%SZ)"; } > "$base/$cand/meta.tmp" \
     && mv "$base/$cand/meta.tmp" "$base/$cand/meta" || die "cannot write $base/$cand/meta"
   ensure_gitignore "$ROOT"
   printf '%s\n' "$cand"
@@ -436,6 +489,48 @@ cmd_open() {
   [ $# -eq 1 ] || die "usage: plan.sh open <plan>"
   plan_dir "$1"
   printf '%s\n' "$ROOT/.opsx/plans/$1.md"
+}
+
+# list [--kind plan|spike]: one line per plan, newest first (ties by name).
+# Only meta and spike.meta are read; a plan folder that is a symlink, holds a
+# symlink, has an unsafe name or no regular meta is skipped, never followed.
+cmd_list() {
+  split_args "$@"; set -- "${ARGS[@]+"${ARGS[@]}"}"
+  local want=""
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --kind) [ $# -ge 2 ] || die "--kind needs plan or spike."; want=$2; shift 2 ;;
+      -h|--help) help ;;
+      *) die "usage: plan.sh list [--kind plan|spike]" ;;
+    esac
+  done
+  case "$want" in ''|plan|spike) ;; *) die "--kind must be plan or spike." ;; esac
+  root
+  local base=$ROOT/.opsx/plans d n kind created source line sm st verdict
+  safe_dir "$ROOT/.opsx"; safe_dir "$base"
+  [ -d "$base" ] || return 0
+  for d in "$base"/*/; do
+    d=${d%/}; n=$(basename -- "$d")
+    [[ $n =~ $NAME_RE ]] || continue
+    [ -d "$d" ] && [ ! -L "$d" ] && [ -f "$d/meta" ] && [ ! -L "$d/meta" ] || continue
+    [ -z "$(find "$d" -mindepth 1 -type l -print -quit 2>/dev/null)" ] || continue
+    kind=$(kind_of "$d")
+    [ -z "$want" ] || [ "$want" = "$kind" ] || continue
+    created=$(one_line "$(meta_get "$d" created)"); [ -n "$created" ] || created=-
+    source=$(one_line "$(meta_get "$d" source)")
+    line="$n $kind $created $source"
+    if [ "$kind" = spike ]; then
+      sm=$d/spikes/s1/spike.meta; st=none; verdict=-
+      if [ -f "$sm" ]; then
+        st=$(awk -F= '$1=="state"{print $2; exit}' "$sm"); st=${st:-open}
+        case "$st" in open|done|aborted) ;; *) st=open ;; esac
+        verdict=$(awk -F= '$1=="verdict"{print $2; exit}' "$sm")
+        case "$verdict" in confirmed|refuted|inconclusive) ;; *) verdict=- ;; esac
+      fi
+      line="$line state=$st verdict=$verdict"
+    fi
+    printf '%s\t%s\t%s\n' "$created" "$n" "$line"
+  done | LC_ALL=C sort -t "$(printf '\t')" -k1,1r -k2,2 | cut -f3-
 }
 
 # compute_budget: sets B_BUDGET B_USED B_LEFT for $PD.
@@ -544,6 +639,7 @@ cmd_status() {
   compute_budget
   local name=$1 run d id st verdict c state inv out items text
   printf 'plan %s\n' "$name"
+  printf 'kind=%s\n' "$(plan_kind)"
   printf 'source %s\n' "$(meta_get "$PD" source)"
   printf 'file .opsx/plans/%s.md\n' "$name"
   printf 'budget=%s used=%s left=%s\n' "$B_BUDGET" "$B_USED" "$B_LEFT"
@@ -638,6 +734,7 @@ cmd_continue() {
   [ -n "$name" ] || die "usage: plan.sh continue <plan> [--budget N]"
   is_uint "$add" && [ "$add" -ge 1 ] || die "--budget must be a positive number."
   plan_dir "$name"
+  not_spike continue
   local b
   b=$(meta_get "$PD" budget)
   meta_set "$PD" budget $((b + add))
@@ -718,6 +815,7 @@ cmd_conformance() {
   split_args "$@"; set -- "${ARGS[@]+"${ARGS[@]}"}"
   [ $# -eq 1 ] || die "usage: plan.sh conformance <plan>"
   plan_dir "$1"
+  not_spike conformance
   local c state inv out items text
   while IFS=$'\t' read -r c state inv out items text; do
     if [ "$out" != - ]; then
@@ -778,6 +876,7 @@ cmd_ready() {
   split_args "$@"; set -- "${ARGS[@]+"${ARGS[@]}"}"
   [ $# -eq 1 ] || die "usage: plan.sh ready <plan>"
   plan_dir "$1"
+  not_spike ready
   if ready_check; then printf 'ready\n'; exit 0; fi
   exit 1
 }
@@ -844,6 +943,12 @@ cmd_window() {
   done
   [[ $name =~ $NAME_RE ]] || die "invalid plan name '$name' (use [A-Za-z0-9-], 1-30 characters)."
   root
+  # The window is opened before `new` runs, so a plan that does not exist yet
+  # is fine; an existing spike-only plan is refused before tmux is looked at.
+  if [ -f "$ROOT/.opsx/plans/$name/meta" ]; then
+    plan_dir "$name"
+    not_spike window
+  fi
   need_tmux
   local win here=""
   win=$(plan_window "$name")
@@ -946,6 +1051,7 @@ cmd_page() {
   [ $# -eq 1 ] || die "usage: plan.sh page <plan>"
   local name=$1
   plan_dir "$name"
+  not_spike page
   command -v python3 >/dev/null 2>&1 || die "python3 is required to render the plan page."
   [ -f "$HERE/plan-page.py" ] || die "plan-page.py not found next to plan.sh."
   local tpl
@@ -1135,6 +1241,9 @@ spike_new() {
   check_item "$id"
   is_uint "$to" && [ "$to" -ge 1 ] && [ "$to" -le 600 ] || die "--timeout must be 1-600 seconds."
   plan_dir "$plan"
+  if [ "$(plan_kind)" = spike ] && [ "$id" != s1 ]; then
+    die "$plan is a spike (made by /opsx-spike); its only spike is s1."
+  fi
   safe_dir "$PD/spikes"
   [ ! -e "$PD/spikes/$id" ] || die "spike $id already exists in plan $plan."
   local max count=0 d sroot wt
@@ -1654,6 +1763,7 @@ case "$cmd" in
   page)        cmd_page "$@" ;;
   open)        cmd_open "$@" ;;
   status)      cmd_status "$@" ;;
+  list)        cmd_list "$@" ;;
   link)        cmd_link "$@" ;;
   charge)      cmd_charge "$@" ;;
   budget)      cmd_budget "$@" ;;
