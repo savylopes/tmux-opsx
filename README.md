@@ -62,6 +62,7 @@ Not in tmux? It starts a session named after the project folder for you.
 | `opsx-merge.sh` | `~/.claude/skills/opsx-run/` | Merge the change branch into a target (default `main`) — no archive or cleanup |
 | `opsx-land.sh` | `~/.claude/skills/opsx-run/` | Landing a change — OpenSpec gates, eval regression gate (with `--eval`), then `opsx-merge.sh`, archive, branch/worktree cleanup |
 | `opsx-eval.sh` | `~/.claude/skills/opsx-run/` | Runs a repo's saved eval suite (`evals/`) with no LLM — scorecard, coverage, `--json`, regression compare |
+| `opsx-coverage.sh` | `~/.claude/skills/opsx-run/` | Diff coverage for ops-reviewer: runs the coverage command from `.opsx/coverage.yaml`, reads the lcov, Cobertura or Go report and checks the coverage of the lines a change added or modified against `min` (see [Quality gates](#quality-gates)) |
 | `opsx-sessions.sh` + session restore wiring | `~/.claude/skills/opsx-run/` · `SessionStart` hook in `~/.claude/settings.json` · marked block in `~/.tmux.conf` (`# >>> tmux-opsx session restore >>>`) | Records which Claude Code conversation runs in which tmux pane, snapshots it on every tmux-resurrect save and resumes it after a restore (`opsx sessions`, see [Restoring sessions after a reboot](#restoring-sessions-after-a-reboot)) |
 | `opsx-notify.sh` | `~/.claude/skills/opsx-run/` (every opsx-run dir) | The only push sender: reads `~/.config/tmux-opsx/openbot.env`, sends one message to the OpenBot relay agent through the Local scripts API on 127.0.0.1 (`curl -H @<automation>/headers`; Markdown turned into plain text, event ≤500 characters, 5 s timeout, never fails the caller); `mark` / `pr.sh note` events and the Claude Code hooks; `listen` types a valid phone answer (an option or sanitized free text) into the asking pane through `opsx-window.sh`; `info`, `test`, `status` (see [Notifications](#notifications)) |
 | `opsx-preview.sh` | `~/.claude/skills/opsx-run/` | Runs a change's app (or the main checkout) from its worktree in a tagged tmux window and publishes it through `/expose` — recipe, port, health wait, stop |
@@ -255,6 +256,7 @@ Each step prints one line — `✓ step: created …`, `· step: skipped (…)` 
 | gitignore | appends `graphify-out/` to `.gitignore` once (creates the file if needed) |
 | graphify | with `--graphify`, `graphify update .`; otherwise prints that command. A missing `graphify` is only a warning |
 | dev | `.opsx/dev.yaml` from the toolchain files: `go.mod` `go 1.22` → `image: golang:1.22` + `setup: go mod download`; `.python-version` or `pyproject.toml` `requires-python` → `python:X.Y` (+ `pip install --user -r requirements.txt` when present); `.nvmrc` or `package.json` `engines.node` → `node:<major>` + the lockfile's install (`npm ci`, `pnpm install --frozen-lockfile`, `yarn install --frozen-lockfile`, `bun install`). Several toolchains: the first of Go, Python, Node becomes `image:`, the others are `#` comments and a warning suggests `dockerfile:`. Nothing detected: no file, just a hint |
+| coverage | `.opsx/coverage.yaml` for diff coverage (see [Quality gates](#quality-gates)): `vitest` or `jest` in `package.json` → `npx vitest run --coverage --coverage.reporter=lcov` or `npx jest --coverage --coverageReporters=lcov`, report `coverage/lcov.info`; `pytest` in `pyproject.toml` or `requirements*.txt` → `pytest --cov --cov-report=xml`, report `coverage.xml`, format `cobertura`; `go.mod` → `go test -coverprofile=coverage.out ./...`, format `go`. Never overwrites an existing file; `--force coverage` regenerates it. Nothing detected: no file, just a hint |
 | docker | warns when `docker` is missing; never pulls, builds or runs anything |
 
 It never overwrites a file you have — `--force config` or `--force dev` regenerates just that file (any other `--force` value is rejected before anything is written) — and it **never stages or commits**: it ends with the list of paths it created or changed and a `git add …` line to review and run yourself. It does not write `.opsx/preview.yaml` (previews auto-detect without one).
@@ -596,6 +598,43 @@ This repo's own suite config is `evals/eval.yaml` (scratch `HOME` + private tmux
 ### ops-reviewer
 
 Implementation review: spec fidelity, logic, tests and maintainability. Run it with `/opsx-run <change> review ["notes"]`. Returns SKIP for documentation-only or OpenSpec-metadata-only diffs.
+
+### Quality gates
+
+Beyond spec fidelity, the `apply --validate` loop checks two things about the new code: that it is not needlessly slow, and that it is tested. Performance is judged after apply, on the real code; there is no planning step with Big-O targets.
+
+- **Efficiency (ops-reviewer).** A review step on the changed code flags, on paths whose input is not bounded by a small constant: a query or network call inside a loop (N+1), a subprocess spawned per item in a shell loop, a nested scan over unbounded input, loading a whole file, table or response into memory where streaming fits, and repeated work that could be done once. It also checks the code against any input size or budget that `design.md` or a spec states. P1 on a path the design or a spec marks as hot or budgeted, P2 otherwise; small bounded inputs get no finding.
+- **Performance budgets (ops-eval).** When a spec scenario states an input size and a time or memory limit, ops-eval writes an L2 check that runs it at that size n and at 10n (median of 3 runs each). It fails when the limit is exceeded at n, or when t(10n)/t(n) is above the allowed ratio (default 20, which catches quadratic growth); below 50 ms at n only the limit is judged. A scenario without a stated limit gets no timing check. State a budget in the scenario itself, with a size, a limit and optionally a ratio:
+
+  ```markdown
+  #### Scenario: Listing stays fast
+  - **WHEN** 10,000 rows are listed
+  - **THEN** the response takes under 300 ms, and 100,000 rows take at most 15 times as long
+  ```
+
+- **Diff coverage (ops-reviewer + `opsx-coverage.sh`).** After the tests, ops-reviewer runs `opsx-coverage.sh --base <target>` in the change worktree. The script runs the project's coverage command, reads the report and counts only the lines the change added or modified (`git diff -U0` against the merge base; only lines the report lists as executable). It prints `coverage: <covered>/<executable> changed lines (<pct>%), min <min>` and one `uncovered <file>:<a>-<b>` line per range; `--json` prints one object. Exit 0 at or above `min`, 1 below (a P1 finding listing the uncovered ranges, so the applier adds tests), 77 when not configured or not measurable (one P3 note, nothing fails). A change that lowers `min` or adds an `exclude` in `.opsx/coverage.yaml` is a P1 finding unless `design.md` explains it.
+
+Coverage is opt-in through `.opsx/coverage.yaml` (flat `key: value` lines, `#` comments), written by `opsx init` for vitest, jest, pytest and Go, or by hand:
+
+| Key | Meaning |
+|---|---|
+| `command` | shell command that writes the report; runs through `opsx dev` when `.opsx/dev.yaml` exists, else `sh -c` in the repo root |
+| `report` | report path, relative to the repo root |
+| `format` | `lcov` (`SF:`/`DA:` lines), `cobertura` (Cobertura XML) or `go` (Go cover profile) |
+| `min` | minimum percentage of covered changed lines, 0-100, default 80 |
+| `exclude` | glob of changed files to ignore (for example `src/generated/*`); may repeat |
+
+A missing `command`, `report` or `format`, or an invalid `min`, exits 2 naming the key; unknown keys warn. Bash has no coverage tool out of the box; with [kcov](https://github.com/SimonKagstrom/kcov) installed, for example:
+
+```yaml
+# .opsx/coverage.yaml — bash scripts tested by tests/*.sh, measured with kcov
+command: rm -rf coverage && for t in tests/test-*.sh; do kcov --include-path=skills coverage bash "$t" || exit 1; done
+report: coverage/kcov-merged/cobertura.xml
+format: cobertura
+min: 70
+```
+
+`bash tests/test-coverage.sh` covers the config checks, the host and `opsx dev` command runs, changed-line selection (modified, unchanged, excluded and deleted lines, `--base`, the `master` fallback), the lcov, Cobertura and Go parsers with path normalization, the thresholds and `--json`, the reviewer and eval instructions, and the install of `opsx-coverage.sh`, in scratch repos and a scratch HOME.
 
 ### ops-security
 

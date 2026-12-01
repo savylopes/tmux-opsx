@@ -69,7 +69,7 @@ ok "opsx init help" '[ $rc -eq 0 ] && [[ "$out" == *"--force"* ]]'
 
 # bad --force: rejected before anything is written (even outside a repo)
 mkdir -p "$SP/bad"; out=$(opsx_in "$SP/bad" --git --force everything); rc=$?
-ok "bad --force exits non-zero, creates nothing" '[ $rc -ne 0 ] && [ -z "$(ls -A "$SP/bad")" ] && [[ "$out" == *"config or dev"* ]]'
+ok "bad --force exits non-zero, creates nothing" '[ $rc -ne 0 ] && [ -z "$(ls -A "$SP/bad")" ] && [[ "$out" == *"config, dev or coverage"* ]]'
 new_repo; out=$(opsx_in "$R" --force everything); rc=$?
 ok "bad --force in a repo: nothing written, openspec not called" '[ $rc -ne 0 ] && [ "$(ls -A "$R")" = .git ] && [ ! -e "$SP/openspec.log" ]'
 out=$(opsx_in "$R" --frob); rc=$?
@@ -178,6 +178,32 @@ out=$(opsx_in "$R" --force dev); rc=$?
 ok "--force dev replaces image: custom:1" '[ $rc -eq 0 ] && grep -qx "image: golang:1.22" "$R/.opsx/dev.yaml" && ! grep -q custom "$R/.opsx/dev.yaml"'
 out=$(cd "$R" && mkdir -p sub && cd sub && HOME="$SP/home" PATH=$FULL_PATH bash "$OPSX" init 2>&1); rc=$?
 ok "run from a subdirectory works on the repo root" '[ $rc -eq 0 ] && [ ! -e "$R/sub/openspec" ]'
+
+# ---------------------------------------------------------------- coverage.yaml detection
+CY=.opsx/coverage.yaml
+new_repo; printf '{\n  "name": "x",\n  "devDependencies": {\n    "vitest": "^2.0.0"\n  }\n}\n' > "$R/package.json"; out=$(opsx_in "$R"); rc=$?
+ok "Vitest repo" '[ $rc -eq 0 ] && grep -qx "command: npx vitest run --coverage --coverage.reporter=lcov" "$R/$CY" && grep -qx "report: coverage/lcov.info" "$R/$CY" && grep -qx "format: lcov" "$R/$CY"'
+ok "Vitest repo: step line and summary name coverage.yaml" 'printf "%s\n" "$out" | grep -q "^✓ coverage: created .opsx/coverage.yaml" && [[ "$out" == *"git add"*".opsx/coverage.yaml"* ]]'
+new_repo; printf '{"name":"x","devDependencies":{"jest":"^29.0.0","ts-jest":"^29.0.0"}}\n' > "$R/package.json"; out=$(opsx_in "$R")
+ok "Jest repo" 'grep -qx "command: npx jest --coverage --coverageReporters=lcov" "$R/$CY" && grep -qx "report: coverage/lcov.info" "$R/$CY" && grep -qx "format: lcov" "$R/$CY"'
+new_repo; printf '{"name":"x","devDependencies":{"@vitest/ui":"1","ts-jest":"29"}}\n' > "$R/package.json"; out=$(opsx_in "$R")
+ok "only plugins of vitest/jest: no coverage.yaml" '[ ! -e "$R/$CY" ]'
+go_repo; out=$(opsx_in "$R")
+ok "Go repo coverage" 'grep -qx "format: go" "$R/$CY" && grep -qx "report: coverage.out" "$R/$CY" && grep -qx "command: go test -coverprofile=coverage.out ./..." "$R/$CY"'
+new_repo; printf '[project]\nname = "x"\n[project.optional-dependencies]\ntest = ["pytest>=8", "pytest-cov"]\n' > "$R/pyproject.toml"; out=$(opsx_in "$R")
+ok "Pytest repo" 'grep -qx "command: pytest --cov --cov-report=xml" "$R/$CY" && grep -qx "report: coverage.xml" "$R/$CY" && grep -qx "format: cobertura" "$R/$CY"'
+new_repo; printf 'flask\npytest==8.0\n' > "$R/requirements-dev.txt"; out=$(opsx_in "$R")
+ok "pytest in requirements-dev.txt" 'grep -qx "format: cobertura" "$R/$CY"'
+new_repo; printf 'flask\n' > "$R/requirements.txt"; out=$(opsx_in "$R"); rc=$?
+ok "No coverage tool" '[ $rc -eq 0 ] && [ ! -e "$R/$CY" ] && [[ "$out" == *".opsx/coverage.yaml"* ]] && printf "%s\n" "$out" | grep -q "^· coverage: skipped"'
+go_repo; mkdir -p "$R/.opsx"; printf 'command: make cov\nreport: c.out\nformat: go\nmin: 90\n' > "$R/$CY"; cp "$R/$CY" "$SP/cy.orig"; out=$(opsx_in "$R")
+ok "Existing file kept" 'cmp -s "$SP/cy.orig" "$R/$CY" && printf "%s\n" "$out" | grep -q "^· coverage: skipped"'
+out=$(opsx_in "$R" --force coverage); rc=$?
+ok "Regenerate coverage.yaml" '[ $rc -eq 0 ] && grep -qx "format: go" "$R/$CY" && ! grep -qx "min: 90" "$R/$CY"'
+new_repo; mkdir -p "$R/.opsx"; printf 'command: kcov x\nreport: r\nformat: cobertura\n' > "$R/$CY"; cp "$R/$CY" "$SP/cy.orig"; out=$(opsx_in "$R" --force coverage); rc=$?
+ok "--force coverage with nothing detected keeps the file" '[ $rc -eq 0 ] && cmp -s "$SP/cy.orig" "$R/$CY"'
+new_repo; out=$(opsx_in "$R" --force=coverage --force dev); rc=$?
+ok "--force coverage combines with --force dev" '[ $rc -eq 0 ]'
 
 # ---------------------------------------------------------------- 3.x install
 IH=$SP/ihome; mkdir -p "$IH" "$SP/ibin"
