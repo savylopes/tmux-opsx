@@ -381,7 +381,7 @@ plan_kind() { kind_of "$PD"; }
 
 # not_spike <command>: exit 2 when the plan in $PD is a spike-only plan.
 not_spike() {
-  [ "$(plan_kind)" != spike ] || die "$(basename -- "$PD") is a spike (made by /opsx-spike); this command ($1) is for plans."
+  [ "$(plan_kind)" != spike ] || die "$1: $(basename -- "$PD") is a spike (made by /opsx-spike); this command is for plans."
 }
 
 # free_name <name> <source>: sets FN_NAME to the name `new` gives and FN_STATE
