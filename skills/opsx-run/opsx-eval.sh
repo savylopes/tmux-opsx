@@ -31,12 +31,22 @@
 #   eval.yaml `env`, and whatever `setup` wrote to $EVAL_ENV_FILE (KEY=VALUE lines).
 #   L3 checks also get EVAL_TRIAL and EVAL_AGENT_CLI.
 #
+# Vacuity guard: a check that cannot be testing its own scenario is reported VACUOUS and
+# counts as a FAIL, so a green suite always means real checks:
+#   - identical bodies: two or more checks have the same code (header and comment lines
+#     ignored; bodies of fewer than 2 code lines are exempt), e.g. 70 files that all run the
+#     whole test suite and pass when it exits 0;
+#   - no scenario value: the spec scenario states numbers, quoted strings or `code` values
+#     and none of them appears anywhere in the check.
+#   Turn off with `vacuity: off` in evals/eval.yaml.
+#
 # evals/eval.yaml (all keys optional):
 #   setup: <command>        run once before checks (cwd = root)
 #   teardown: <command>     always run afterwards, even on failure or interrupt
 #   env: { KEY: value }     or a nested block of KEY: value lines
 #   timeout: 60             seconds per check
 #   agentic: { trials: 3, threshold: <trials>, cli: claude }
+#   vacuity: off            disable the vacuity guard (default on)
 #
 # Exit: 0 no FAIL, 1 at least one FAIL (or REGRESSION with --compare),
 #       2 configuration or runner error.
@@ -130,7 +140,7 @@ if [ "$COMPARE" -eq 1 ]; then
   done
   regressions=()
   while IFS=$'\t' read -r id status; do
-    [ "$status" = "FAIL" ] || continue
+    [ "$status" = "FAIL" ] || [ "$status" = "VACUOUS" ] || continue
     base=$(result_pairs "$COMPARE_BASE" | awk -F'\t' -v k="$id" '$1==k { print $2; exit }')
     [ "$base" = "PASS" ] && regressions+=("$id")
   done < <(result_pairs "$COMPARE_CUR")
@@ -170,6 +180,7 @@ CFG_TRIALS=3
 CFG_THRESHOLD=""
 CFG_CLI="claude"
 CFG_ENV=()
+CFG_VACUITY=on
 
 # Minimal YAML reader for the eval.yaml schema: top-level scalars, `env` and
 # `agentic` as a nested block or a flow map `{ k: v, ... }`. Prints key=value.
@@ -239,6 +250,7 @@ if [ -f "$CONFIG" ]; then
       agentic.threshold) is_uint "$v" && [ "$v" -ge 1 ] || fatal "eval.yaml: agentic.threshold must be a positive integer"
                         CFG_THRESHOLD=$v ;;
       agentic.cli)      CFG_CLI=$v ;;
+      vacuity)          case "$v" in on|off) CFG_VACUITY=$v ;; *) fatal "eval.yaml: vacuity must be on or off (got '$v')" ;; esac ;;
       *)                err "eval.yaml: ignoring unknown key '$k'" ;;
     esac
   done < <(parse_yaml "$CONFIG")
@@ -382,6 +394,64 @@ run_once() {
   rm -rf "$tmp"
 }
 
+# ------------------------------------------------------------------ vacuity guard
+
+# A check that cannot be testing its own scenario is VACUOUS (and counts as a FAIL). See --help.
+body_of() {  # body_of <check>: the code of a check without shebang, header and comment lines
+  grep -v -E '^[[:space:]]*(#|//|--|;)|^[[:space:]]*$' "$1" 2>/dev/null
+}
+body_hash() { body_of "$1" | cksum | cut -d' ' -f1; }
+body_lines() { body_of "$1" | wc -l | tr -d ' '; }
+
+HASHES="$RUN_DIR/hashes"; : > "$HASHES"
+if [ "$CFG_VACUITY" = on ]; then
+  for c in "${CHECKS[@]+"${CHECKS[@]}"}"; do
+    [ "$(body_lines "$c")" -ge 2 ] && printf '%s\t%s\n' "$(body_hash "$c")" "$c" >> "$HASHES"
+  done
+fi
+
+scenario_block() {  # scenario_block <cap> <title>: the WHEN/THEN lines of that spec scenario
+  local cap=$1 title=$2 spec out
+  while IFS= read -r spec; do
+    out=$(awk -v t="$title" '
+      inb && /^#+[ \t]/ { exit }
+      /^####[ \t]+Scenario:/ { s = $0; sub(/^####[ \t]+Scenario:[ \t]*/, "", s); sub(/[ \t\r]+$/, "", s); if (s == t) { inb = 1; next } }
+      inb { print }
+    ' "$spec")
+    [ -n "$out" ] && { printf '%s\n' "$out"; return 0; }
+  done < <({ [ -n "$SCOPE_CHANGE" ] && find "$ROOT/openspec/changes/$SCOPE_CHANGE/specs/$cap" -name spec.md 2>/dev/null
+             find "$ROOT/openspec" -path "*/specs/$cap/spec.md" 2>/dev/null; } | awk '!seen[$0]++')
+  return 1
+}
+
+# vacuity_reason <check> <cap> <scenario header value>: prints why it is vacuous, nothing if fine
+vacuity_reason() {
+  local check=$1 cap=$2 scen=$3 h n title block lits lit shown="" found=0 body
+  [ "$CFG_VACUITY" = on ] || return 0
+  if [ "$(body_lines "$check")" -ge 2 ]; then
+    h=$(body_hash "$check")
+    n=$(awk -F'\t' -v h="$h" -v c="$check" '$1 == h && $2 != c { n++ } END { print n + 0 }' "$HASHES")
+    if [ "$n" -ge 1 ]; then
+      printf 'identical code to %d other check(s): one check per scenario must test that scenario'"'"'s own input and expected value' "$n"
+      return 0
+    fi
+  fi
+  title=${scen#"$cap / "}
+  block=$(scenario_block "$cap" "$title") || return 0
+  lits=$(printf '%s\n' "$block" | grep -oE '`[^`]+`|"[^"]+"|[0-9]+([.][0-9]+)?' | sed -e 's/^[`"]//' -e 's/[`"]$//' | awk 'length > 0 && !seen[$0]++')
+  [ -n "$lits" ] || return 0
+  body=$(grep -v -E '^[[:space:]]*(#|//|--|;)[[:space:]]*(scenario|level|requirement):' "$check")
+  while IFS= read -r lit; do
+    [ -n "$lit" ] || continue
+    if printf '%s' "$body" | grep -qF -- "$lit"; then found=1; break; fi
+    [ "${#shown}" -lt 60 ] && shown="${shown:+$shown, }$lit"
+  done <<< "$lits"
+  if [ "$found" -eq 0 ]; then
+    printf 'none of the scenario values (%s) appears in the check: it cannot be testing this scenario' "$shown"
+  fi
+  return 0
+}
+
 # ------------------------------------------------------------------ run checks
 
 R_ID=(); R_CAP=(); R_SCEN=(); R_LEVEL=(); R_STATUS=(); R_EXIT=(); R_NOTE=(); R_EVID=(); R_SECS=()
@@ -406,6 +476,11 @@ for check in "${CHECKS[@]+"${CHECKS[@]}"}"; do
   esac
   if [ ! -x "$check" ]; then
     add_result "$id" "$cap" "$scenario" "$level" FAIL "" "check is not executable (chmod +x)" "" 0
+    continue
+  fi
+  vac=$(vacuity_reason "$check" "$cap" "$scenario")
+  if [ -n "$vac" ]; then
+    add_result "$id" "$cap" "$scenario" "$level" VACUOUS "" "$vac" "" 0
     continue
   fi
   out="$RUN_DIR/out"
@@ -477,7 +552,7 @@ n_pass=0; n_fail=0; n_unv=0; n_nr=0; n_miss=${#M_CAP[@]}
 for s in "${R_STATUS[@]+"${R_STATUS[@]}"}"; do
   case "$s" in
     PASS) n_pass=$((n_pass + 1)) ;;
-    FAIL) n_fail=$((n_fail + 1)) ;;
+    FAIL|VACUOUS) n_fail=$((n_fail + 1)) ;;
     UNVERIFIABLE) n_unv=$((n_unv + 1)) ;;
     NOT_RUN) n_nr=$((n_nr + 1)) ;;
   esac
@@ -529,6 +604,7 @@ else
     case "${R_STATUS[$i]}" in
       PASS) c=$G; label="PASS        " ;;
       FAIL) c=$R; label="FAIL        " ;;
+      VACUOUS) c=$R; label="VACUOUS     " ;;
       UNVERIFIABLE) c=$Y; label="UNVERIFIABLE" ;;
       NOT_RUN) c=$D; label="NOT RUN     " ;;
     esac

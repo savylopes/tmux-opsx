@@ -64,6 +64,7 @@ Not in tmux? It starts a session named after the project folder for you.
 | `opsx-sessions.sh` + session restore wiring | `~/.claude/skills/opsx-run/` · `SessionStart` hook in `~/.claude/settings.json` · marked block in `~/.tmux.conf` (`# >>> tmux-opsx session restore >>>`) | Records which Claude Code conversation runs in which tmux pane, snapshots it on every tmux-resurrect save and resumes it after a restore (`opsx sessions`, see [Restoring sessions after a reboot](#restoring-sessions-after-a-reboot)) |
 | `opsx-notify.sh` | `~/.claude/skills/opsx-run/` (every opsx-run dir) | The only push sender: reads `~/.config/tmux-opsx/notify.env`, sends one ntfy message (Markdown turned into plain text, cut on a sentence or word boundary near 400 characters, ≤500, 5 s timeout, never fails the caller); `mark` / `pr.sh note` events and the Claude Code hooks; answer and link buttons, and `listen`, which types a tapped answer into the asking pane (see [Notifications](#notifications)) |
 | `opsx-preview.sh` | `~/.claude/skills/opsx-run/` | Runs a change's app (or the main checkout) from its worktree in a tagged tmux window and publishes it through `/expose` — recipe, port, health wait, stop |
+| `opsx-runner.sh` | `~/.claude/skills/opsx-run/` (every opsx-run dir) | Runs opsx-run sub-agents as separate `claude -p --agent ops-<agent>` processes against another model endpoint, configured under `opsx.runner` in `openspec/config.yaml`: `plan`, `agent`, `status`, `doctor [--ping]`, plus `opsx-advisor.sh` (an optional Opus advisor for external agents) and `opsx-report-lint.sh` (objective check of reviewer/security reports) (also `opsx runner`). Secrets by reference only (see [External agent runner](#external-agent-runner)) |
 | `ops-applier` subagent | `~/.claude/agents/opsx-applier.md` · `~/.cursor/agents/opsx-applier.md` · `~/.codex/agents/ops-applier.toml` · `~/.config/opencode/agents/ops-applier.md` · `~/.gemini/agents/opsx-applier.md` | Implements the change in an isolated worktree on `opsx/<change>` |
 | `ops-eval` subagent | `~/.claude/agents/opsx-eval.md` · `~/.cursor/agents/opsx-eval.md` · `~/.codex/agents/ops-eval.toml` · `~/.config/opencode/agents/ops-eval.md` · `~/.gemini/agents/opsx-eval.md` | Spec eval gate: one executable check per scenario under `evals/`. Runs on `apply --validate` or `/opsx-run <change> eval` |
 | `ops-reviewer` subagent | `~/.claude/agents/opsx-reviewer.md` · `~/.cursor/agents/opsx-reviewer.md` · `~/.codex/agents/ops-reviewer.toml` · `~/.config/opencode/agents/ops-reviewer.md` · `~/.gemini/agents/opsx-reviewer.md` | Implementation review gate. Runs on `apply --validate` or `/opsx-run <change> review` |
@@ -481,6 +482,63 @@ The dispatcher names a model only for agents with a flag or a remembered value (
 **Codex and Gemini** windows do the work themselves without sub-agents, so per-agent models do not apply there: the flags are ignored with a one-line note and their agent files are left unchanged.
 
 `bash tests/test-agent-models.sh` covers the config merge, validation per CLI, window memory and install output on a private tmux server with fake CLIs in a scratch HOME.
+
+#### External agent runner
+
+Every sub-agent normally runs inside the change window's own process, so it uses the window's model endpoint, and a window cannot send only its sub-agents to another model. The **external agent runner** runs chosen sub-agents as separate, finite `claude -p --agent ops-<agent>` processes against another Anthropic-compatible endpoint (for example a company LLM server), while the dispatcher window stays on its own model (say Opus), which is what keeps a long orchestration loop on track.
+
+It is configured per project under `opsx.runner` in `openspec/config.yaml` (OpenSpec ignores unknown keys, so `validate` still passes). With no `opsx.runner` key nothing changes.
+
+```yaml
+opsx:
+  runner:
+    base_url: https://llm.example:4443       # Anthropic-compatible endpoint (required)
+    auth_token_env: OPSX_RUNNER_TOKEN        # env var holding the token, and/or
+    auth_token_keychain: opsx-runner         # macOS keychain / secret-tool service
+    timeout: 1800                            # seconds per call (default 1800)
+    max_turns: 60                            # claude --max-turns (default 60)
+    models:                                  # alias -> model id on that endpoint
+      opus: qwen3-coder:30b-a3b-q8_0
+      sonnet: gpt-oss:120b
+      haiku: gpt-oss:20b
+    agents:                                  # external | inline (default inline)
+      applier: external
+      eval: external
+      reviewer: external
+      security: external
+    agent_models:                            # alias for one agent (default: its installed alias)
+      reviewer: sonnet
+    env:                                     # extra env for the child only
+      CLAUDE_CODE_AUTO_COMPACT_WINDOW: 100000
+```
+
+- **Credentials by reference.** Only the name of an env var or a keychain service goes in the file; a literal `auth_token:` or a `*_KEY`/`*_TOKEN` under `env` is rejected. The runner reads the secret at run time, never prints, logs or writes it, and never puts it on a command line. The caller's own `ANTHROPIC_API_KEY` is removed from the child so it is never sent to the endpoint.
+- **Finite and fresh.** Each call is a new process with a timeout and a turn cap (exit 124 on timeout, 3 on a missing credential, 2 on a config or usage error, otherwise claude's status), so there is no resumed session that can lose its plan. The agent's final report goes to stdout and the transcript to a `0600` log (`# log: <path>` on stderr).
+- **Defaults for the child:** thinking off (`MAX_THINKING_TOKENS=0`, `CLAUDE_CODE_DISABLE_ADAPTIVE_THINKING=1`), because many non-Anthropic servers reject the thinking parameter, and `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1`.
+- **Mixed setups work.** Set only the gates `external` and keep the applier inline, or the reverse. Put the reviewer on a different model family than the applier with `agent_models`.
+
+```bash
+opsx runner plan                  # applier external / eval inline / ...   (what the dispatcher prompt follows)
+opsx runner status [agent] [--lines N]   # live progress of a running or last call: state, turns, tool calls, last events (reads <log-dir>/<agent>-<ts>.stream; needs jq; `stream: false` turns it off)
+opsx runner doctor [--ping]       # resolved endpoint, aliases, modes, credential found?, claude on PATH; --ping makes one call
+opsx runner agent reviewer --brief-file brief.txt --cwd ../wt-add-auth     # what the dispatcher runs through Bash
+```
+
+`/opsx-run` runs `opsx runner plan` before it writes a window prompt and adds a runner block for each external agent: the dispatcher writes the brief to a file and runs `opsx-runner.sh agent …` through Bash instead of spawning that agent with the Agent tool, one agent at a time. The `claude` CLI must be on PATH, but the dispatcher window can be any supported CLI. The `--<agent>-model` flags apply to in-window agents only; external agents use `models` and `agent_models`.
+
+**Improvements file.** `opsx.runner.improvements_file` makes every external agent end its report with an `IMPROVEMENTS:` section, which the runner appends (masked) to that file for the dispatcher's final report; `eval`/`reviewer`/`security`/`qa` reports without a `VERDICT:` line end with exit 4. `opsx-eval.sh` now also reports hollow checks as `VACUOUS` (identical code in several checks, or none of the scenario's own values in a check) and counts them as failures; `vacuity: off` in `evals/eval.yaml` turns it off.
+
+**Rate limit management.** `opsx.runner.rate_limit` (`max_parallel`, `requests_per_minute`, `max_retries`, `retry_wait`, `queue_timeout`) keeps external agents inside what a private LLM server allows: calls queue on shared slots per endpoint (across projects and windows; exit 126 when none frees up in time), a call whose assistant turns reach 80% of `requests_per_minute` in the last minute is paused and resumed, and a call that failed on a 429 / rate limit / overloaded answer is retried with a doubling wait. `opsx runner status` shows when an agent is queued, paced or waiting to retry.
+
+**Token masking.** The runner filters the child's output through perl as it is written, so the credential never lands in the live stream, the log or stdout even when the model prints its environment, and no slow post-processing is needed (bash 3.2 string substitution is quadratic and once stalled a runner for half an hour).
+
+**Stuck detection.** Besides the total `timeout`, an external call whose live event stream has not grown for `stall_timeout` seconds (default 900, `0` = off, stream mode only) is ended with exit 125; the partial report is printed on stdout and the last events on stderr. Machine sleep is not counted, and with the advisor on the limit is at least `advisor.timeout` + 60 s.
+
+**Report lint (reviewer, security).** `opsx.runner.report_lint` (`reviewer: true`, `security: true`, `min_read: 5`; off by default) rejects, with exit 4, a report that a small model padded: a `[P0]`-`[P3]` finding with no `path:line` that exists in the checkout, a numbered "Dispatcher notes" item of the brief with no `NOTE <n>: DEFECT | NOT A DEFECT | UNCLEAR - path:line - reason` line, `VERDICT: PASS` next to a P0/P1 (or `FAIL` with none), or a `READ: a, b, ...` line that lists fewer than `min_read` files the event stream shows it opened. The runner prints each problem as `lint: ...` so the dispatcher can send them back. The checks live in `opsx-report-lint.sh` (no LLM, usable by hand: `--report <file> --cwd <dir> [--brief <file>] [--stream <file>]`); the `ops-reviewer` and `ops-security` agent files tell the agent to write that evidence.
+
+**Advisor.** `opsx.runner.advisor` (`enabled`, `model`, `agent_models.<agent>`, `max_calls`, `timeout`, `agents.<agent>: false`) lets an external agent (a model on your private LLM server) ask a stronger model for advice mid-task through `opsx-advisor.sh "<question>" [--file <path>]...`. It is a tool-less one-turn `claude -p` on the normal Claude login, started from a scratch directory without the private-server environment, with a per-run call budget, files restricted to the agent's working directory (no secret-looking files, no `.git`) and credential-looking strings redacted. The advisor model is per agent, resolved like the sub-agent models: `--advisor-model` on `opsx-runner.sh agent`, then `advisor.agent_models.<agent>`, then `advisor.model`, then `advisor.<agent>` in `models.conf` (shipped defaults are all `fable`; your `~/.config/tmux-opsx/models.conf` overrides single keys), then `fable`. Off by default; inline agents never get it. Note that question and file text leave the private server for Anthropic when it is on.
+
+`bash tests/test-runner.sh` covers config discovery, modes, the child process contract (cwd, args, environment, timeout, exit codes), credential handling without secret leaks, doctor, and install, using a fake `claude` in a scratch HOME.
 
 ### How it works
 

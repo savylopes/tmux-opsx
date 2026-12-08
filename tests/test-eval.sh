@@ -231,6 +231,59 @@ out2=$(land "$R" --dry-run --eval); rc2=$?
 ok "land: --dry-run --eval shows would run"   '[ "$rc2" -eq 0 ] && grep -q "would run:.*opsx-eval.sh --all --json on main" <<<"$out2" && ! grep -q "eval gate off" <<<"$out2"'
 ok "land: --dry-run changes nothing"          '[ "$(git -C "$R" rev-parse main)" = "$before" ] && [ -d "$R/openspec/changes/chg" ] && [ ! -d "$R/openspec/changes/archive" ]'
 
+# ------------------------------------------------------------ vacuity guard
+V=$SP/vac
+mkdir -p "$V/openspec/changes/chg/specs/pricing" "$V/evals"
+cat > "$V/openspec/changes/chg/specs/pricing/spec.md" <<'SPECEOF'
+## ADDED Requirements
+### Requirement: Line haul
+#### Scenario: Base and per-mile
+- **WHEN** base is 200, per-mile is 2.5 and distance is 100
+- **THEN** line haul is 450
+#### Scenario: Missing rates
+- **WHEN** base and per-mile are null
+- **THEN** line haul is 0
+#### Scenario: Plain prose
+- **WHEN** nothing special happens
+- **THEN** the thing works
+SPECEOF
+# two checks with the SAME code (the whole suite) -> both vacuous
+SAME='cd "$EVAL_ROOT"
+echo "running the whole suite"
+true'
+mkcheck "$V" pricing base-and-per-mile "Base and per-mile" L1 "$SAME"
+mkcheck "$V" pricing missing-rates "Missing rates" L1 "$SAME"
+mkcheck "$V" pricing plain-prose "Plain prose" L1 'echo "no concrete values in this scenario, nothing to compare against"
+exit 0'
+out=$("$E" --root "$V" --change chg 2>&1); rc=$?
+ok "vacuity: identical bodies are VACUOUS and fail the gate"  '[ "$rc" -eq 1 ] && grep -q "^VACUOUS .*pricing/base-and-per-mile" <<<"$out" && grep -q "^VACUOUS .*pricing/missing-rates" <<<"$out" && grep -q "identical code to 1 other check" <<<"$out"'
+ok "vacuity: a scenario with no concrete values is not judged"  'grep -q "^PASS .*pricing/plain-prose" <<<"$out"'
+ok "vacuity: VACUOUS counts as a fail in the total"             'grep -q "2 fail" <<<"$out"'
+# different bodies, but one never mentions the scenario's values
+mkcheck "$V" pricing base-and-per-mile "Base and per-mile" L1 'cd "$EVAL_ROOT"
+echo "run the suite"
+true'
+mkcheck "$V" pricing missing-rates "Missing rates" L1 'v=$(( 0 + 0 ))
+[ "$v" -eq 0 ] && echo "null base and per-mile give line haul 0"'
+out=$("$E" --root "$V" --change chg 2>&1); rc=$?
+ok "vacuity: a check with none of the scenario values is VACUOUS"   'grep -q "^VACUOUS .*pricing/base-and-per-mile" <<<"$out" && grep -q "none of the scenario values (200, 2.5, 100, 450" <<<"$out"'
+ok "vacuity: a check that states the scenario value passes"          'grep -q "^PASS .*pricing/missing-rates" <<<"$out"'
+mkcheck "$V" pricing base-and-per-mile "Base and per-mile" L1 'got=$(( 200 + 250 ))
+echo "base 200 + 2.5 per mile * 100 miles -> $got, expected 450"
+[ "$got" -eq 450 ]'
+out=$("$E" --root "$V" --change chg --json 2>&1); rc=$?
+ok "vacuity: once the checks name their scenario values the suite is clean"  '[ "$rc" -eq 0 ] && grep -q "\"status\":\"PASS\"" <<<"$out" && ! grep -q VACUOUS <<<"$out"'
+mkcheck "$V" pricing missing-rates "Missing rates" L1 "$SAME"
+mkcheck "$V" pricing base-and-per-mile "Base and per-mile" L1 "$SAME"
+j=$("$E" --root "$V" --change chg --json 2>&1)
+ok "vacuity: JSON carries the VACUOUS status and note" 'grep -q "\"status\":\"VACUOUS\"" <<<"$j" && grep -q "identical code" <<<"$j"'
+printf 'vacuity: off\n' > "$V/evals/eval.yaml"
+out=$("$E" --root "$V" --change chg 2>&1); rc=$?
+ok "vacuity: off in eval.yaml disables the guard"     '[ "$rc" -eq 0 ] && ! grep -q VACUOUS <<<"$out"'
+printf 'vacuity: maybe\n' > "$V/evals/eval.yaml"
+out=$("$E" --root "$V" --change chg 2>&1); rc=$?
+ok "vacuity: a bad value in eval.yaml is a config error"  '[ "$rc" -eq 2 ] && grep -q "vacuity must be on or off" <<<"$out"'
+
 echo
 echo "passed $pass, failed $fail"
 [ "$fail" -eq 0 ]

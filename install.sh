@@ -31,7 +31,7 @@
 #                                   -> ~/.config/opencode/skills/opsx-run/  (OpenCode)
 #                                   -> ~/.gemini/skills/opsx-run/  (Gemini CLI)
 #      (opsx-window.sh + opsx-merge.sh + opsx-land.sh + opsx-eval.sh + opsx-preview.sh
-#       + opsx-dev.sh + opsx-sessions.sh + models.conf)
+#       + opsx-dev.sh + opsx-sessions.sh + opsx-runner.sh + opsx-advisor.sh + models.conf)
 #   6. browser-use MCP             -> ~/.gemini/settings.json
 #                                   -> ~/.codex/config.toml
 #                                   -> ~/.config/opencode/opencode.json{,c}
@@ -784,6 +784,9 @@ install_opsx_run_skill() {
   install_file "$SRC/skills/opsx-run/opsx-preview.sh" "$dest/opsx-preview.sh"
   install_file "$SRC/skills/opsx-run/opsx-dev.sh"    "$dest/opsx-dev.sh"
   install_file "$SRC/skills/opsx-run/opsx-sessions.sh" "$dest/opsx-sessions.sh"
+  install_file "$SRC/skills/opsx-run/opsx-runner.sh" "$dest/opsx-runner.sh"
+  install_file "$SRC/skills/opsx-run/opsx-advisor.sh" "$dest/opsx-advisor.sh"
+  install_file "$SRC/skills/opsx-run/opsx-report-lint.sh" "$dest/opsx-report-lint.sh"
   install_file "$SRC/agents/models.conf"             "$dest/models.conf"
   if [ "$SKIP_NOTIFY" -eq 0 ]; then
     install_file "$SRC/skills/opsx-run/opsx-notify.sh" "$dest/opsx-notify.sh"
@@ -798,6 +801,9 @@ install_opsx_run_skill() {
   chmod +x "$dest/opsx-preview.sh" || die "cannot chmod +x $dest/opsx-preview.sh"
   chmod +x "$dest/opsx-dev.sh"    || die "cannot chmod +x $dest/opsx-dev.sh"
   chmod +x "$dest/opsx-sessions.sh" || die "cannot chmod +x $dest/opsx-sessions.sh"
+  chmod +x "$dest/opsx-runner.sh" || die "cannot chmod +x $dest/opsx-runner.sh"
+  chmod +x "$dest/opsx-advisor.sh" || die "cannot chmod +x $dest/opsx-advisor.sh"
+  chmod +x "$dest/opsx-report-lint.sh" || die "cannot chmod +x $dest/opsx-report-lint.sh"
   ok "/opsx-run -> $dest ($label)"
 }
 
@@ -3009,6 +3015,9 @@ step "Installing the ops-applier, ops-qa, ops-reviewer, ops-security, ops-eval (
 [ -f "$SRC/skills/opsx-run/opsx-preview.sh" ] || die "missing $SRC/skills/opsx-run/opsx-preview.sh — run this script from the repo checkout"
 [ -f "$SRC/skills/opsx-run/opsx-dev.sh" ] || die "missing $SRC/skills/opsx-run/opsx-dev.sh — run this script from the repo checkout"
 [ -f "$SRC/skills/opsx-run/opsx-sessions.sh" ] || die "missing $SRC/skills/opsx-run/opsx-sessions.sh — run this script from the repo checkout"
+[ -f "$SRC/skills/opsx-run/opsx-runner.sh" ] || die "missing $SRC/skills/opsx-run/opsx-runner.sh — run this script from the repo checkout"
+[ -f "$SRC/skills/opsx-run/opsx-advisor.sh" ] || die "missing $SRC/skills/opsx-run/opsx-advisor.sh — run this script from the repo checkout"
+[ -f "$SRC/skills/opsx-run/opsx-report-lint.sh" ] || die "missing $SRC/skills/opsx-run/opsx-report-lint.sh — run this script from the repo checkout"
 [ -f "$SRC/agents/models.conf" ] || die "missing $SRC/agents/models.conf — run this script from the repo checkout"
 load_agent_models claude
 load_agent_models agent

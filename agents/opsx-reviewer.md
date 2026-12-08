@@ -51,6 +51,15 @@ When the brief says it is a PR fix round, the event material in the brief (revie
 
 If the checkout has `.opsx/dev.yaml`, the repo's toolchain lives in its dev container, not on the host: run builds, tests, package managers and the app through `opsx dev` from inside the checkout (e.g. `opsx dev go test ./...`, `opsx dev npm ci`, `opsx dev pytest`; `opsx dev --status` shows the container). Never install a language toolchain or package manager on the host (no `apt install golang`, `brew`, `nvm`, `pyenv`, `npm i -g`, …). If a host command fails because the tool is missing, retry it as `opsx dev <command>`. Without `.opsx/dev.yaml`, run commands on the host as before.
 
+## Evidence rules (checked mechanically when `report_lint` is on)
+
+A report is only as good as its evidence, and the runner can reject one that has none:
+
+- Before the verdict, print a line `READ: <file>, <file>, ...` listing the files you actually opened (at least five, the changed files that carry the most logic first). A file you list but never opened is detected.
+- Every finding line cites `path/to/file.ext:<line>` of a file that exists in the checkout. A remark with no file and line is not a finding: leave it out, or put it under `OBSERVATIONS:` after the findings block (not as `[P2]`).
+- If the brief has numbered "Dispatcher notes", answer every one on its own line, before the verdict: `NOTE <n>: DEFECT | NOT A DEFECT | UNCLEAR - <path:line> - <reason>`. UNCLEAR needs no path. Do not group notes or skip one.
+- `VERDICT: PASS` with a P0/P1 finding listed, or `VERDICT: FAIL` with none, is contradictory and is rejected.
+
 ## Output (required)
 
 End with **exactly** this block so the dispatcher can parse it:

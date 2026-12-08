@@ -99,6 +99,16 @@ Each check is an **executable** file (`chmod +x`) in any language with a shebang
 
 Pick the lowest level that actually exercises the THEN. Use L3 only when the behaviour is an agent's.
 
+## Check quality (the runner enforces part of this)
+
+A check is only worth having if it can fail for the reason its scenario names. Before you write a check, copy the scenario's own values from the WHEN/THEN lines (numbers, quoted strings, `code` names) and build the check around them: call the unit or command with the WHEN input, compare with the THEN output, print `expected <x>, got <y>`.
+
+- **Never** make a check that just runs the project's whole test suite (or a coverage run) and passes on exit 0, and never copy one body into several checks. `opsx-eval.sh` reports such checks as `VACUOUS` and counts them as failures: identical code in two or more checks, or a check in which none of the scenario's values appears.
+- One scenario, one check, with that scenario's input and expected value in it. If a scenario has no concrete value (pure prose), assert the observable THEN behaviour literally.
+- **Do not bend a check to match the code.** If the code disagrees with the spec the check fails and the failure is a finding.
+- **How to call TypeScript code** from a check: `node -e require(...)` cannot load `.ts` files. Use the project's runner instead, from `$EVAL_ROOT`: `pnpm tsx -e 'import { fn } from "./src/path/module"; console.log(JSON.stringify(fn(<WHEN input>)))'` (or `npx tsx -e ...`; with `.opsx/dev.yaml` prefix it with `opsx dev`). Compare the printed JSON with the expected value and `exit 1` with `expected …, got …` when it differs. For Python use `python -c`, for Go a tiny test run with `-run`.
+- Before you re-edit the same check a third time, stop and ask whether the check or your way of calling the code is wrong (a loading or import error is not a product defect).
+
 ## `evals/eval.yaml`
 
 If `evals/` has no `eval.yaml`, create a minimal one and **flag it** in the report (`CHECKS_CHANGED` and SUMMARY) so the user reviews it:
